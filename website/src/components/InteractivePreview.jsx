@@ -25,6 +25,10 @@ const SEARCH_PRESETS = {
     { id: "k4", author: "mono.space", views: "640K", duration: "0:31", title: "Reflecting pool stillness", img: "/reel-still.jpg", pos: "object-bottom" },
     { id: "k5", author: "swiss.grid", views: "412K", duration: "0:19", title: "Cedar roof overhang", img: "/reel-still.jpg", pos: "object-top" },
     { id: "k6", author: "frame.archive", views: "1.9M", duration: "0:27", title: "Maple branch at 5pm", img: "/reel-still.jpg", pos: "object-right" },
+    { id: "k7", author: "still.light", views: "715K", duration: "0:15", title: "Travertine stair dusk", img: "/reel-still.jpg", pos: "object-left" },
+    { id: "k8", author: "zen.spaces", views: "1.6M", duration: "0:21", title: "Bamboo shadow play", img: "/reel-still.jpg", pos: "object-right-top" },
+    { id: "k9", author: "arch.notes", views: "530K", duration: "0:11", title: "Courtyard rain ripple", img: "/reel-still.jpg", pos: "object-left-bottom" },
+    { id: "k10", author: "quiet.stone", views: "980K", duration: "0:29", title: "Evening lantern walk", img: "/reel-still.jpg", pos: "object-center" },
   ],
   "street film": [
     { id: "s1", author: "35mm.tokyo", views: "3.1M", duration: "0:16", title: "Evening commute 35mm", img: "/reel-still.jpg", pos: "object-right-top" },
@@ -33,6 +37,10 @@ const SEARCH_PRESETS = {
     { id: "s4", author: "leica.notes", views: "945K", duration: "0:29", title: "Morning coffee pour", img: "/reel-still.jpg", pos: "object-bottom" },
     { id: "s5", author: "night.reel", views: "2.2M", duration: "0:15", title: "Crosswalk reflections", img: "/reel-still.jpg", pos: "object-left" },
     { id: "s6", author: "portra.lab", views: "520K", duration: "0:20", title: "Golden hour tram", img: "/reel-still.jpg", pos: "object-top" },
+    { id: "s7", author: "grain.club", views: "840K", duration: "0:17", title: "Rain on subway glass", img: "/reel-still.jpg", pos: "object-right" },
+    { id: "s8", author: "shibuya.log", views: "1.5M", duration: "0:25", title: "Midnight neon fade", img: "/reel-still.jpg", pos: "object-left-top" },
+    { id: "s9", author: "film.diary", views: "610K", duration: "0:13", title: "Afternoon crosswalk", img: "/reel-still.jpg", pos: "object-right-bottom" },
+    { id: "s10", author: "kodak.walk", views: "1.2M", duration: "0:23", title: "Sunset bridge pan", img: "/reel-still.jpg", pos: "object-center" },
   ],
 };
 
@@ -278,7 +286,7 @@ export function InteractivePreview() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.24, ease: EASE }}
-                className="mx-auto max-w-[440px]"
+                className="mx-auto w-full"
               >
                 <div className="flex h-10 items-center gap-2.5 rounded-[10px] border border-[#efe9de]/10 bg-[#262421] px-3">
                   <Search className="h-4 w-4 text-[#8a847a]" strokeWidth={1.5} />
@@ -325,7 +333,7 @@ export function InteractivePreview() {
                   </div>
                 </div>
 
-                <div className="mt-3 grid grid-cols-3 gap-2">
+                <div className="mt-3 grid grid-cols-3 sm:grid-cols-5 gap-2">
                   {gridItems.map((item) => {
                     const mp4St = cardSaved[`${item.id}-mp4`];
                     const mp3St = cardSaved[`${item.id}-mp3`];

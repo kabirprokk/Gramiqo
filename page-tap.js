@@ -12,6 +12,59 @@
 
   const byCode = new Map();
   const byPk = new Map();
+  const liveHeaders = {
+    "x-ig-app-id": "936619743392459",
+    "x-asbd-id": "129477",
+    "x-ig-www-claim": "0",
+    "x-instagram-ajax": "",
+    "x-fb-lsd": "",
+  };
+
+  function captureHeader(name, value) {
+    try {
+      const k = String(name || "").toLowerCase();
+      const v = String(value || "").trim();
+      if (!v) return;
+      if (
+        k === "x-ig-www-claim" ||
+        k === "x-asbd-id" ||
+        k === "x-ig-app-id" ||
+        k === "x-instagram-ajax" ||
+        k === "x-fb-lsd"
+      ) {
+        liveHeaders[k] = v;
+      }
+    } catch {}
+  }
+
+  function captureHeadersFromInit(hdrs) {
+    if (!hdrs) return;
+    try {
+      if (typeof hdrs.forEach === "function") {
+        hdrs.forEach((v, k) => captureHeader(k, v));
+      } else if (Array.isArray(hdrs)) {
+        for (const pair of hdrs) {
+          if (Array.isArray(pair) && pair.length >= 2) captureHeader(pair[0], pair[1]);
+        }
+      } else if (typeof hdrs === "object") {
+        for (const k of Object.keys(hdrs)) captureHeader(k, hdrs[k]);
+      }
+    } catch {}
+  }
+
+  function readLiveHeaders() {
+    try {
+      const claim = sessionStorage.getItem("www-claim-v2");
+      if (claim && claim !== "0") liveHeaders["x-ig-www-claim"] = claim;
+    } catch {}
+    try {
+      if (!liveHeaders["x-fb-lsd"] && typeof window.require === "function") {
+        const lsd = window.require("LSD")?.token;
+        if (lsd) liveHeaders["x-fb-lsd"] = String(lsd);
+      }
+    } catch {}
+    return { ...liveHeaders };
+  }
 
   function cleanUrl(u) {
     try {
@@ -241,22 +294,198 @@
     } catch {}
   }
 
+  function cleanThumbUrl(u) {
+    const s = String(u || "")
+      .replace(/\\\//g, "/")
+      .replace(/\\u0026/gi, "&")
+      .replace(/&amp;/g, "&")
+      .trim();
+    if (!/^https?:\/\//.test(s)) return "";
+    if (!/cdninstagram\.com|fbcdn\.net/i.test(s)) return "";
+    if (/profile_pic|s150x150|sprite|emoji/i.test(s)) return "";
+    return s;
+  }
+
+  function harvestSearchJson(root) {
+    if (!root || typeof root !== "object") return;
+    const users = [];
+    const hashtags = [];
+    const videos = [];
+    const seenU = new Set();
+    const seenH = new Set();
+    const seenV = new Set();
+    const seenObj = new WeakSet();
+    const stack = [root];
+    let steps = 0;
+
+    while (stack.length && steps < 4500) {
+      steps++;
+      const cur = stack.pop();
+      if (!cur || typeof cur !== "object" || seenObj.has(cur)) continue;
+      seenObj.add(cur);
+
+      if (Array.isArray(cur)) {
+        for (let i = cur.length - 1; i >= 0; i--) {
+          if (cur[i] && typeof cur[i] === "object") stack.push(cur[i]);
+        }
+        continue;
+      }
+
+      try {
+        // User node from IG search (GraphQL or REST)
+        if (
+          typeof cur.username === "string" &&
+          cur.username.length >= 2 &&
+          !seenU.has(cur.username.toLowerCase()) &&
+          (cur.pk || cur.id || cur.full_name !== undefined || cur.profile_pic_url)
+        ) {
+          seenU.add(cur.username.toLowerCase());
+          users.push({
+            pk: String(cur.pk || cur.id || "").split("_")[0],
+            username: cur.username,
+            full_name: String(cur.full_name || ""),
+            is_verified: Boolean(cur.is_verified),
+            is_private: Boolean(cur.is_private),
+            pic: typeof cur.profile_pic_url === "string" ? cur.profile_pic_url : "",
+          });
+        }
+
+        // Hashtag node
+        if (
+          typeof cur.name === "string" &&
+          cur.name.length >= 2 &&
+          /^[a-zA-Z0-9_]+$/.test(cur.name) &&
+          (typeof cur.media_count === "number" || cur.formatted_media_count || cur.search_result_subtitle) &&
+          !cur.username &&
+          !seenH.has(cur.name.toLowerCase())
+        ) {
+          seenH.add(cur.name.toLowerCase());
+          hashtags.push({
+            name: cur.name,
+            media_count: Number(cur.media_count || 0),
+          });
+        }
+
+        // Video / Reel node
+        const code = cur.code || cur.shortcode;
+        if (typeof code === "string" && code.length >= 5 && !seenV.has(code)) {
+          const isVideo =
+            cur.media_type === 2 ||
+            Boolean(cur.video_versions?.length) ||
+            Boolean(cur.is_video) ||
+            /clip|reel|igtv/i.test(String(cur.product_type || ""));
+          if (isVideo) {
+            const thumb = cleanThumbUrl(
+              cur.image_versions2?.candidates?.[0]?.url ||
+                cur.image_versions2?.additional_candidates?.first_frame?.url ||
+                cur.display_url ||
+                cur.thumbnail_src ||
+                cur.thumbnail_url ||
+                ""
+            );
+            if (thumb) {
+              seenV.add(code);
+              const bestV = bestFromVideoVersions(cur.video_versions);
+              videos.push({
+                code,
+                pk: String(cur.pk || cur.id || "").split("_")[0],
+                thumb,
+                videoUrl: bestV.url || cleanUrl(cur.video_url || ""),
+                link: `/reel/${encodeURIComponent(code)}/`,
+                views: Number(cur.play_count || cur.view_count || cur.video_view_count || 0),
+                likes: Number(cur.like_count || 0),
+                duration: Number(cur.video_duration || 0),
+                author: cur.user?.username || cur.owner?.username || "",
+              });
+            }
+          }
+        }
+      } catch {}
+
+      let keys;
+      try { keys = Object.keys(cur); } catch { continue; }
+      for (let i = 0; i < keys.length; i++) {
+        const v = cur[keys[i]];
+        if (v && typeof v === "object") stack.push(v);
+      }
+    }
+
+    if (users.length || hashtags.length || videos.length) {
+      window.postMessage(
+        {
+          source: "gramiqo-main",
+          type: "SEARCH_TAP",
+          data: {
+            users: users.slice(0, 20),
+            hashtags: hashtags.slice(0, 15),
+            videos: videos.slice(0, 30),
+            at: Date.now(),
+          },
+        },
+        "*"
+      );
+    }
+  }
+
+  function harvestSearchText(text) {
+    if (!text || text.length < 30 || text.length > 5000000) return;
+    if (
+      text.indexOf("username") < 0 &&
+      text.indexOf("hashtag") < 0 &&
+      text.indexOf("video_versions") < 0 &&
+      text.indexOf("media_type") < 0
+    ) {
+      return;
+    }
+    try {
+      const trimmed = text.replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/, "");
+      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        try {
+          harvestSearchJson(JSON.parse(trimmed));
+          return;
+        } catch {}
+        for (const line of trimmed.split("\n")) {
+          const l = line.trim();
+          if (l.startsWith("{")) {
+            try { harvestSearchJson(JSON.parse(l)); } catch {}
+          }
+        }
+      }
+    } catch {}
+  }
+
   /* ---------------- Passive fetch & XHR tap ---------------- */
 
   try {
     const origFetch = window.fetch;
     if (typeof origFetch === "function") {
       window.fetch = function (...args) {
+        try {
+          const url = typeof args[0] === "string" ? args[0] : args[0]?.url || "";
+          if (/\/graphql\/query|\/api\/v1\//i.test(url)) {
+            captureHeadersFromInit(args[1]?.headers);
+            if (args[0] && typeof args[0] === "object" && args[0].headers) {
+              captureHeadersFromInit(args[0].headers);
+            }
+          }
+        } catch {}
         const p = origFetch.apply(this, args);
         try {
           const url = typeof args[0] === "string" ? args[0] : args[0]?.url || "";
-          if (/\/graphql\/query|\/api\/v1\/|\/reel\/|\/p\//i.test(url)) {
+          const isApi = /\/graphql\/query|\/api\/v1\/|\/reel\/|\/p\//i.test(url);
+          const isSearch = /search|topsearch|serp|blended|graphql\/query/i.test(url);
+          if (isApi || isSearch) {
             p.then((res) => {
               try {
                 if (!res || !res.ok) return;
+                const claim = res.headers?.get?.("x-ig-set-www-claim");
+                if (claim) captureHeader("x-ig-www-claim", claim);
                 const ct = res.headers?.get?.("content-type") || "";
                 if (!/json|javascript|text/i.test(ct)) return;
-                res.clone().text().then(harvestText).catch(() => {});
+                res.clone().text().then((txt) => {
+                  harvestText(txt);
+                  if (isSearch) harvestSearchText(txt);
+                }).catch(() => {});
               } catch {}
             }).catch(() => {});
           }
@@ -268,18 +497,29 @@
 
   try {
     const origOpen = XMLHttpRequest.prototype.open;
+    const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
     const origSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.open = function (method, url, ...rest) {
       try { this.__gqUrl = String(url || ""); } catch {}
       return origOpen.call(this, method, url, ...rest);
     };
+    XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+      try { captureHeader(name, value); } catch {}
+      return origSetHeader.call(this, name, value);
+    };
     XMLHttpRequest.prototype.send = function (...args) {
       try {
-        if (/\/graphql\/query|\/api\/v1\//i.test(this.__gqUrl || "")) {
+        const u = this.__gqUrl || "";
+        const isApi = /\/graphql\/query|\/api\/v1\//i.test(u);
+        const isSearch = /search|topsearch|serp|blended|graphql\/query/i.test(u);
+        if (isApi || isSearch) {
           this.addEventListener("load", () => {
             try {
+              const claim = this.getResponseHeader?.("x-ig-set-www-claim");
+              if (claim) captureHeader("x-ig-www-claim", claim);
               if (this.status >= 200 && this.status < 300 && typeof this.responseText === "string") {
                 harvestText(this.responseText);
+                if (isSearch) harvestSearchText(this.responseText);
               }
             } catch {}
           });
@@ -420,7 +660,29 @@
   window.addEventListener("message", (ev) => {
     if (ev.source !== window) return;
     const msg = ev.data;
-    if (!msg || msg.source !== "gramiqo-cs" || msg.type !== "INSPECT_VIDEO") return;
+    if (!msg || msg.source !== "gramiqo-cs") return;
+
+    if (msg.type === "GET_IG_HEADERS") {
+      window.postMessage(
+        { source: "gramiqo-main", type: "IG_HEADERS_RES", reqId: msg.reqId || "", headers: readLiveHeaders() },
+        "*"
+      );
+      return;
+    }
+
+    if (msg.type === "SEED_MEDIA" && Array.isArray(msg.items)) {
+      for (const it of msg.items) {
+        if (it?.dashManifest) {
+          const parsed = parseDashManifest(it.dashManifest);
+          recordMedia({ ...it, ...parsed });
+        } else {
+          recordMedia(it);
+        }
+      }
+      return;
+    }
+
+    if (msg.type !== "INSPECT_VIDEO") return;
 
     const reqId = msg.reqId || "";
     const hintCode = String(msg.code || "");

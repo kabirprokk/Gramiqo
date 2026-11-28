@@ -17,7 +17,7 @@ import { InteractivePreview } from "./components/InteractivePreview.jsx";
 import { WebDownloader } from "./components/WebDownloader.jsx";
 
 const ZIP_URL = "/gramiqo-extension.zip";
-const ZIP_FILENAME = "Gramiqo-v2.0.6.zip";
+const ZIP_FILENAME = "Gramiqo-v2.1.0.zip";
 const REPO_URL = "https://github.com/kabirprokk/Gramiqo";
 const ISSUE_URL = "https://github.com/kabirprokk/Gramiqo/issues/new";
 const EASE = [0.22, 1, 0.36, 1];
@@ -249,8 +249,8 @@ export default function App() {
             </h1>
 
             <p className="mt-5 max-w-[34rem] text-[18px] leading-[1.55] text-[var(--ink-2)]">
-              Gramiqo puts full-quality MP4 and 320kbps MP3 buttons directly on every desktop video,
-              and brings the 3-column video grid back to Instagram Search.
+              Gramiqo puts full-quality 1080p MP4 and 320kbps MP3 buttons directly on every desktop
+              video, and brings an open 5-column live video grid right into Instagram Search.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -354,9 +354,9 @@ export default function App() {
                   Videos inside Instagram Search
                 </h3>
                 <p className="mt-3 text-[15px] leading-[1.6] text-[var(--ink-2)]">
-                  On phones, searching a topic shows Reels right away. Gramiqo restores that
-                  3-column vertical video grid directly under the desktop search bar, alongside
-                  Videos, Accounts, and Tags filters.
+                  On phones, searching a topic shows Reels right away. Gramiqo restores an open
+                  5-column video grid directly across the desktop search canvas, with live muted
+                  hover previews alongside Accounts and Tags filters.
                 </p>
               </div>
 
@@ -404,7 +404,7 @@ export default function App() {
               download={ZIP_FILENAME}
               className="text-[14px] font-medium text-[var(--accent)] transition-opacity duration-150 hover:opacity-80"
             >
-              Download Gramiqo v2.0.6 ZIP →
+              Download Gramiqo v2.1.0 ZIP →
             </a>
           </div>
 
@@ -413,7 +413,7 @@ export default function App() {
               <div className="font-mono text-[12px] text-[var(--ink-3)] tabular-nums">01</div>
               <h3 className="mt-2 text-[16px] font-medium text-[var(--ink)]">Download and unzip</h3>
               <p className="mt-2 text-[14px] leading-[1.6] text-[var(--ink-2)]">
-                Download the Gramiqo v2.0.6 ZIP package and extract the folder to your computer.
+                Download the Gramiqo v2.1.0 ZIP package and extract the folder to your computer.
               </p>
             </div>
 
@@ -492,7 +492,7 @@ export default function App() {
           <div className="flex items-center gap-2.5 text-[14px]">
             <BrandMark size={22} />
             <span className="font-medium text-[var(--ink)]">Gramiqo</span>
-            <span className="font-mono text-[12px] text-[var(--ink-3)]">v2.0.6 · MIT</span>
+            <span className="font-mono text-[12px] text-[var(--ink-3)]">v2.1.0 · MIT</span>
           </div>
           <div className="flex items-center gap-6 text-[13px] text-[var(--ink-2)]">
             <a href="/d.html" className="transition-colors duration-150 hover:text-[var(--ink)]">

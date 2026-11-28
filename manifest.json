@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gramiqo",
-  "version": "2.0.6",
+  "version": "2.1.0",
   "description": "One-click forced-1080p MP4 & 320kbps MP3 downloads right on Instagram videos, plus mobile-style video search on desktop.",
   "icons": {
     "16": "icons/icon16.png",
