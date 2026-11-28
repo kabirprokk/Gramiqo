@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Warm Dark ramp (default) & Warm Light ramp via semantic CSS custom properties
+   Following unslop tokens: one warm neutral ramp, 3 text roles, 8% hairlines, single accent. */
+:root,
+[data-theme="dark"] {
+  --bg-deep: #12110f;
+  --bg: #161513;
+  --bg-card: #1c1a18;
+  --bg-raised: #262421;
+  --bg-header: rgba(22, 21, 19, 0.9);
+  --line: rgba(239, 233, 222, 0.08);
+  --line-strong: rgba(239, 233, 222, 0.14);
+  --ink: #efe9de;
+  --ink-2: #aaa398;
+  --ink-3: #8a847a;
+  --btn-primary-bg: #efe9de;
+  --btn-primary-ink: #12110f;
+  --btn-primary-hover: #ffffff;
+  --accent: #e0522b;
+  --accent-fill: #c83e18;
+  --accent-fill-hover: #b33614;
+  --ok: #4cc38a;
+  --err: #e5484d;
+  --shadow-window: 0 20px 56px rgba(0, 0, 0, 0.45);
+  --inset-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg-deep: #efe9df;
+  --bg: #f7f4ee;
+  --bg-card: #fdfbf7;
+  --bg-raised: #efe9df;
+  --bg-header: rgba(247, 244, 238, 0.92);
+  --line: rgba(31, 27, 22, 0.08);
+  --line-strong: rgba(31, 27, 22, 0.14);
+  --ink: #1f1b16;
+  --ink-2: #5e554a;
+  --ink-3: #7b7266;
+  --btn-primary-bg: #1f1b16;
+  --btn-primary-ink: #f7f4ee;
+  --btn-primary-hover: #c83e18;
+  --accent: #c83e18;
+  --accent-fill: #c83e18;
+  --accent-fill-hover: #ad3412;
+  --ok: #16a34a;
+  --err: #dc2626;
+  --shadow-window: 0 16px 40px rgba(31, 27, 22, 0.12);
+  --inset-top: none;
+  color-scheme: light;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: var(--font-sans);
+    background-color: var(--bg);
+    color: var(--ink);
+  }
+  body {
+    background-color: var(--bg);
+    color: var(--ink);
+    transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  ::selection {
+    background: rgba(200, 62, 24, 0.22);
+    color: var(--ink);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes accordion-down {
+  from { height: 0; opacity: 0; }
+  to { height: var(--radix-accordion-content-height); opacity: 1; }
+}
+@keyframes accordion-up {
+  from { height: var(--radix-accordion-content-height); opacity: 1; }
+  to { height: 0; opacity: 0; }
+}
+.accordion-content[data-state="open"] {
+  animation: accordion-down 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.accordion-content[data-state="closed"] {
+  animation: accordion-up 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}

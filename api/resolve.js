@@ -1,16 +1,8 @@
-/* Vercel serverless: GET /api/resolve?url=<instagram-link>
-   Public posts only (no login session server-side). Extracts the ORIGINAL
-   file URLs from Instagram's own surfaces — same technique as the
-   reference downloaders (fastdl/indown/saveclip):
-     1. Reel/post page HTML (/reel/<code>/) — server-rendered video data
-     2. /p/<code>/embed/ + /embed/captioned/ + /reel/<code>/embed/ HTML
-     3. ?__a=1&__d=dis JSON (public data when available)
-     4. oEmbed → title / thumbnail / author (fallback + image posts)
-   First source that yields a video track wins; images are last resort.
-   Returns: { ok, type: video|image|carousel, title, author, thumbnail, medias: [{url, quality, width}] }
-   Private/login-gated posts → { ok:false, error:"private-or-login" } honestly. */
+/* Vercel Serverless: GET /api/resolve?url=<instagram-link>
+   Extracts original full-quality progressive MP4 (+ DASH audio track when present)
+   from public Instagram Reels & Posts. */
 const UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 function shortcode(url) {
   try {
@@ -23,32 +15,36 @@ function shortcode(url) {
     return "";
   }
 }
-function unesc(s) {
-  return String(s || "")
-    .replace(/\\u0026/gi, "&")
-    .replace(/\\&/g, "&")
-    .replace(/\\/g, "")
-    .replace(/&amp;/g, "&");
-}
-function cleanUrl(s) {
-  const u = unesc(s);
-  const m = u.match(/https?:\/\/[^"'\s<>]+/);
-  const out = (m ? m[0] : u).trim().replace(/[.,;!?]+$/, "");
-  return /^https?:\/\//.test(out) ? out : "";
-}
-function qualityFor(w, type) {
-  if (type !== "video") return "JPG";
-  const n = Number(w) || 0;
-  if (n >= 1080) return "Full HD";
-  if (n >= 720) return "HD";
-  return "SD";
-}
+
 function normPayload(t) {
   return String(t || "")
     .replace(/\\\//g, "/")
     .replace(/\\u0026/gi, "&")
     .replace(/&amp;/g, "&");
 }
+
+function cleanUrl(s) {
+  const u = String(s || "")
+    .replace(/\\u0026/gi, "&")
+    .replace(/\\&/g, "&")
+    .replace(/\\/g, "")
+    .replace(/&amp;/g, "&");
+  const m = u.match(/https?:\/\/[^"'\s<>]+/);
+  const out = (m ? m[0] : u).trim().replace(/[.,;!?]+$/, "");
+  if (!/^https?:\/\//.test(out)) return "";
+  if (/[?&](bytestart|byteend)=/i.test(out)) return "";
+  return out;
+}
+
+function qualityFor(w, kind) {
+  if (kind === "audio") return "Original Audio";
+  if (kind !== "video") return "Original JPG";
+  const n = Number(w) || 0;
+  if (n >= 1080) return "Full HD MP4";
+  if (n >= 720) return "HD MP4";
+  return "Original MP4";
+}
+
 async function getText(url, ms, accept) {
   try {
     const r = await fetch(url, {
@@ -61,19 +57,16 @@ async function getText(url, ms, accept) {
     return "";
   }
 }
-// Pull every progressive mp4 out of a blob of HTML/JSON text.
-// Wide windows + both key orders + loose quoting: Instagram re-escapes
-// this payload constantly, so strict patterns silently miss the video
-// (the old bug: reel resolved as JPG cover only).
-function extractVideos(text, videos) {
+
+function extractMedia(text, videos, audios, images) {
   const src = normPayload(text);
   if (!src) return;
-  // video_versions blocks (wide window, both key orders).
+
   for (const m of src.matchAll(/"video_versions"\s*:\s*\[([\s\S]{0,40000}?)\]/g)) {
     const block = m[1];
     for (const v of block.matchAll(/"width"\s*:\s*(\d+)[^}]{0,600}?"url"\s*:\s*"([^"]+)"/g)) {
       const u = cleanUrl(v[2]);
-      if (/\.mp4/i.test(u) && u) {
+      if (u && (/\.mp4/i.test(u) || /fbcdn|cdninstagram/i.test(u))) {
         const w = Number(v[1]) || 0;
         if (!videos.has(u) || videos.get(u) < w) videos.set(u, w);
       }
@@ -90,24 +83,29 @@ function extractVideos(text, videos) {
       if (u && !videos.has(u)) videos.set(u, 0);
     }
   }
-  // Loose video_url (any escaping/quote style).
+
   for (const m of src.matchAll(/"video_url"\s*:\s*"([^"]+)"/g)) {
     const u = cleanUrl(m[1]);
-    if (/\.mp4/i.test(u) && u && !videos.has(u)) videos.set(u, 720);
+    if (u && /\.mp4/i.test(u) && !videos.has(u)) videos.set(u, 720);
   }
-  for (const m of src.matchAll(/video_url\\*"\s*:\s*\\*"([^"\\]+)/g)) {
-    const u = cleanUrl(m[1]);
-    if (/\.mp4/i.test(u) && u && !videos.has(u)) videos.set(u, 720);
+
+  // Embedded DASH audio BaseURL
+  for (const rep of src.matchAll(/<Representation([^>]+)>[\s\S]{0,1200}?<BaseURL>([^<]+)<\/BaseURL>/gi)) {
+    const attrs = rep[1] || "";
+    const u = cleanUrl(rep[2]);
+    if (!u) continue;
+    if (/mimeType="audio|audio\/mp4/i.test(attrs)) {
+      const bwM = attrs.match(/bandwidth="(\d+)"/i);
+      const bw = bwM ? Number(bwM[1]) : 128000;
+      if (!audios.has(u) || audios.get(u) < bw) audios.set(u, bw);
+    }
   }
-  // Last resort: any mp4 on Instagram's own CDNs (never page JS — hosts only).
+
   for (const m of src.matchAll(/https?:\/\/(?:[^"'\s<>]*?\.)?(?:cdninstagram\.com|fbcdn\.net)[^"'\s<>]*?\.mp4[^"'\s<>]*/gi)) {
     const u = cleanUrl(m[0]);
     if (u && !videos.has(u)) videos.set(u, 0);
   }
-}
-function extractImages(text, images) {
-  const src = normPayload(text);
-  if (!src) return;
+
   for (const m of src.matchAll(/"display_url"\s*:\s*"([^"]+)"/g)) {
     const u = cleanUrl(m[1]);
     if (u && /cdninstagram|fbcdn/i.test(u) && !images.has(u)) images.set(u, 1080);
@@ -119,21 +117,21 @@ module.exports = async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
     if (req.method === "OPTIONS") return res.status(204).end();
+
     const target = String((req.query && req.query.url) || "");
     const code = shortcode(target);
     if (!code) {
-      return res.status(400).json({ ok: false, error: "bad-url — pass a /p/, /reel/ or /reels/ link" });
+      return res.status(400).json({ ok: false, error: "bad-url" });
     }
+
     const enc = encodeURIComponent(code);
-    const videos = new Map(); // url -> width
+    const videos = new Map();
+    const audios = new Map();
     const images = new Map();
 
-    // Source 1: reel/post page HTML (server-rendered, richest for videos).
     const pageHtml = await getText(`https://www.instagram.com/reel/${enc}/`, 12000);
-    extractVideos(pageHtml, videos);
-    extractImages(pageHtml, images);
+    extractMedia(pageHtml, videos, audios, images);
 
-    // Source 2: embed variants (no auth wall).
     if (!videos.size) {
       for (const u of [
         `https://www.instagram.com/p/${enc}/embed/captioned/`,
@@ -142,36 +140,30 @@ module.exports = async (req, res) => {
       ]) {
         const html = await getText(u, 10000);
         if (!html) continue;
-        extractVideos(html, videos);
-        extractImages(html, images);
+        extractMedia(html, videos, audios, images);
         if (videos.size) break;
       }
     }
 
-    // Source 3: ?__a=1 JSON (public data when Instagram serves it).
     if (!videos.size) {
       const j = await getText(`https://www.instagram.com/p/${enc}/?__a=1&__d=dis`, 10000, "application/json");
-      if (j) {
-        extractVideos(j, videos);
-        extractImages(j, images);
-      }
+      if (j) extractMedia(j, videos, audios, images);
     }
 
     if (!videos.size && !images.size) {
-      if (!pageHtml || pageHtml.length < 2000) {
-        return res.status(404).json({ ok: false, error: "not-found-or-private" });
-      }
       if (/login|not-logged-in/i.test(pageHtml.slice(0, 3000)) && pageHtml.length < 12000) {
         return res.status(403).json({ ok: false, error: "private-or-login" });
       }
-      return res.status(404).json({ ok: false, error: "no-media — post may be private or removed" });
+      return res.status(404).json({ ok: false, error: "not-found-or-private" });
     }
 
-    let title = "", author = "", thumb = "";
+    let title = "";
+    let author = "";
+    let thumb = "";
     try {
       const r = await fetch(`https://www.instagram.com/api/v1/oembed/?url=${encodeURIComponent(target)}`, {
         headers: { "User-Agent": UA, Accept: "application/json" },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(7000),
       });
       if (r.ok) {
         const j = await r.json();
@@ -183,28 +175,34 @@ module.exports = async (req, res) => {
 
     const isVideo = videos.size > 0;
     const medias = [];
+
     if (isVideo) {
-      for (const [u, w] of [...videos.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4)) {
-        medias.push({ url: u, quality: qualityFor(w, "video"), width: w });
+      const bestVideos = [...videos.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2);
+      for (const [u, w] of bestVideos) {
+        medias.push({ url: u, kind: "video", quality: qualityFor(w, "video"), width: w });
+      }
+      const bestAudio = [...audios.entries()].sort((a, b) => b[1] - a[1])[0];
+      if (bestAudio) {
+        medias.push({ url: bestAudio[0], kind: "audio", quality: qualityFor(0, "audio"), width: 0 });
       }
     } else {
       const pics = [...images.keys()].slice(0, 10);
       if (thumb && !pics.includes(thumb)) pics.unshift(thumb);
-      for (const u of pics.slice(0, 10)) medias.push({ url: u, quality: "JPG", width: 1080 });
+      for (const u of pics.slice(0, 10)) {
+        medias.push({ url: u, kind: "image", quality: "Original JPG", width: 1080 });
+      }
     }
-    if (!medias.length) {
-      return res.status(404).json({ ok: false, error: "no-media — post may be private or removed" });
-    }
+
     res.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=600");
     return res.status(200).json({
       ok: true,
       type: isVideo ? "video" : images.size > 1 ? "carousel" : "image",
       title,
       author,
-      thumbnail: thumb || medias[0].url,
+      thumbnail: thumb || medias[0]?.url || "",
       medias,
     });
-  } catch (e) {
+  } catch {
     return res.status(500).json({ ok: false, error: "server-error" });
   }
 };

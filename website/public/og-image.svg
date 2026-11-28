@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" fill="none">
+  <rect width="1200" height="630" fill="#F7F6F2"/>
+  <!-- Subtle architectural grid -->
+  <g stroke="#111110" stroke-opacity="0.045" stroke-width="1">
+    <path d="M0 126H1200M0 252H1200M0 378H1200M0 504H1200"/>
+    <path d="M200 0V630M400 0V630M600 0V630M800 0V630M1000 0V630"/>
+  </g>
+  <!-- Brand Mark -->
+  <g transform="translate(96, 108)">
+    <rect width="84" height="84" rx="20" fill="#111110"/>
+    <path
+      d="M55.1 24C51.3 20.9 46.5 19 41.3 19C29 19 19 29 19 41.3C19 53.7 29 63.7 41.3 63.7C53.7 63.7 63.7 53.7 63.7 41.3V40H42.6"
+      stroke="#F7F6F2"
+      stroke-width="8.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <circle cx="61.7" cy="23.6" r="6.9" fill="#FF4D1C"/>
+  </g>
+  <text x="202" y="164" fill="#111110" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="38" font-weight="700" letter-spacing="-0.03em">Gramiqo</text>
+  <rect x="374" y="135" width="76" height="32" rx="16" fill="#111110" fill-opacity="0.06"/>
+  <text x="412" y="156" text-anchor="middle" fill="#63625C" font-family="ui-monospace, SFMono-Regular, monospace" font-size="14" font-weight="600">v2.0</text>
+  <!-- Headline -->
+  <text x="96" y="318" fill="#111110" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="72" font-weight="700" letter-spacing="-0.04em">Instagram on desktop,</text>
+  <text x="96" y="402" fill="#FF4D1C" font-family="Georgia, Times New Roman, serif" font-style="italic" font-size="76">finally effortless.</text>
+  <!-- Subtitle -->
+  <text x="96" y="472" fill="#63625C" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="26" font-weight="400">One-click video downloads on the frame. Mobile video search on PC.</text>
+  <!-- Footer pills -->
+  <g transform="translate(96, 520)">
+    <rect width="196" height="44" rx="22" fill="#111110"/>
+    <text x="98" y="28" text-anchor="middle" fill="#F7F6F2" font-family="system-ui, sans-serif" font-size="16" font-weight="600">Chrome · Edge · Brave</text>
+    <rect x="212" width="142" height="44" rx="22" fill="#FFFFFF" stroke="#E5E3DC"/>
+    <text x="283" y="28" text-anchor="middle" fill="#111110" font-family="system-ui, sans-serif" font-size="16" font-weight="600">1-Click Save</text>
+    <rect x="370" width="186" height="44" rx="22" fill="#FFFFFF" stroke="#E5E3DC"/>
+    <text x="463" y="28" text-anchor="middle" fill="#111110" font-family="system-ui, sans-serif" font-size="16" font-weight="600">Video Search Grid</text>
+  </g>
+</svg>

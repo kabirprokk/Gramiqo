@@ -1,1819 +1,561 @@
-/* ============================================================
-   Gramiqo - content.js v1.3.0 (production)
-   Runs INSIDE every instagram.com page. No floating panel.
-   Everything is injected NATIVELY + guarded for SPA nav.
-   ============================================================ */
+/* Gramiqo v2.0.2 — content.js
+   Clean, strictly-deduplicated 1-click full-quality MP4 & MP3 buttons on
+   every Instagram video (Reels, Feed videos, Explore modals, Stories) +
+   1-click full-res Save on photo posts.
+   Zero DOM mutation inside Instagram's React tree.
+   - Clips every target against overflow:hidden ancestors & viewport
+   - Rejects blurred ambient-background / hidden / off-screen preloaded videos
+   - Strictly ONE pill on /reels/, /reel/, /stories/, and dialogs
+   - Strictly ONE pill per <article> on feeds — never clamps off-screen videos
+*/
 (() => {
-"use strict";
+  "use strict";
 
-// Shared inline-SVG icons (icons.js loads first). Fallback "" keeps UI working.
-const ic = (n, s) => {
-  try {
-    return window.GramiqoIcons ? window.GramiqoIcons.svg(n, s || 16) : "";
-  } catch {
-    return "";
-  }
-};
+  const ic = (name, size) =>
+    window.GramiqoIcons ? window.GramiqoIcons.svg(name, size || 14) : "";
 
-const DEFAULTS = {
-  downloadBtn: true,
-  hdPfp: true,
-  copyCaption: true,
-  zoomHover: true,
-  darkMode: false,
-  wideFeed: false,
-  enhancedSearch: true, // owned by search.js
-  mobileMode: false,    // OFF by default: desktop bundle renders correctly; opt-in for iPhone feel
-  profileTools: true,   // mobile-like profile + edit helpers + nav link
-  // power.js owns these (listed here so storage sync stays compatible)
-  storySaver: true,
-  reelsToolkit: true,
-  bulkSaver: true,
-  cmdPalette: true,
-  statsHistory: true,
-  hashtagTools: true,
-  ghostMode: false,
-  centerStage: true,
-  quickCreate: true,
-  dataSaver: false,
-  autoUnmute: true,
-  reelRedirect: false,
-  clickOpensReel: true,
-};
+  const DEFAULTS = {
+    downloadBtn: true,
+    showMp3: true,
+    videoSearch: true,
+  };
 
-const RESERVED = new Set([
-  "explore", "reels", "reel", "p", "stories", "direct", "inbox",
-  "accounts", "settings", "emails", "about", "developer", "legal",
-  "privacy", "terms", "directory", "lite", "static", "api", "graphql",
-  "oauth", "web", "arthur", "dgs", "nametag",
-]);
+  let settings = { ...DEFAULTS };
+  let root = null;
+  const activePills = new Map(); // mediaEl -> { el, type, busy }
+  let rafId = 0;
+  let dirty = true;
 
-// Same public app id the web client uses (also used by search.js).
-const IG_APP_ID = "936619743392459";
-// Instagram caps bio links at 5.
-const MAX_BIO_LINKS = 5;
+  init().catch(() => {});
 
-let settings = { ...DEFAULTS };
-let lastUrl = location.href;
-let enhanceScheduled = false;
-let lens = null;
-let lensBound = false;
+  async function init() {
+    try {
+      const stored = await chrome.storage.sync.get(DEFAULTS);
+      settings = { ...DEFAULTS, ...stored };
+    } catch {}
 
-init().catch((e) => console.warn("[Gramiqo] init failed", e));
+    try {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== "sync") return;
+        for (const k in changes) {
+          if (k in settings) settings[k] = changes[k].newValue;
+        }
+        rebuildAllPills();
+      });
+    } catch {}
 
-async function init() {
-  try {
-    const stored = await chrome.storage.sync.get(DEFAULTS);
-    settings = { ...DEFAULTS, ...stored };
-  } catch (e) {
-    console.warn("[Gramiqo] storage not ready, using defaults", e);
+    ensureRoot();
+    bindListeners();
+    scheduleSync();
   }
 
-  try {
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== "sync") return;
-      for (const k in changes) {
-        if (k in settings) settings[k] = changes[k].newValue;
-      }
-      applyTheme();
-      applyWideFeed();
-      applyMobileFrame();
-      if (changes.profileTools || changes.hdPfp) {
-        cleanupStaleInjects();
-        scheduleEnhance(0);
-      }
-    });
-  } catch {}
-  // Popup → page bridge (e.g. "All settings hub" button).
-  try {
-    chrome.runtime.onMessage.addListener((msg) => {
-      if (msg?.type === "GRAMI_OPEN_SETTINGS" || msg?.type === "INTA_OPEN_SETTINGS") {
-        try {
-          if (typeof window.GramiqoOpenSettings === "function") window.GramiqoOpenSettings();
-          else if (typeof window.IntaOpenSettings === "function") window.IntaOpenSettings();
-        } catch {}
-      }
-      return false;
-    });
-  } catch {}
-
-  createZoomLens();
-  applyTheme();
-  applyWideFeed();
-  applyMobileFrame();
-  bindShortcuts();
-
-  const observer = new MutationObserver((mutations) => {
-    if (location.href !== lastUrl) {
-      lastUrl = location.href;
-      onRouteChange();
-      return;
+  function ensureRoot() {
+    if (root && root.isConnected) return root;
+    root = document.getElementById("gq-overlay-root");
+    if (!root) {
+      root = document.createElement("div");
+      root.id = "gq-overlay-root";
+      root.setAttribute("data-gramiqo", "1");
+      document.documentElement.appendChild(root);
     }
-    if (document.hidden) return;
-    // Ignore our own UI + non-structural churn (hover states, image loads).
-    // Hammering enhanceAll on every mutation is what made clicks feel dead.
-    let relevant = false;
-    for (const m of mutations) {
-      if (m.target?.closest?.("#inta-wrap, #inta-top-search, #inta-edit-helper, #inta-profile-bar, #inta-toast, #inta-lens, #inta-modal, #inta-links-modal, #inta-palette, #inta-bulk, #inta-settings, #inta-search-overlay, #inta-reel-menu, .inta-reel-bar, .inta-story-dl")) continue;
-      const nodes = [...(m.addedNodes || []), ...(m.removedNodes || [])];
-      if (!nodes.length) continue;
-      if (nodes.some((n) => n.nodeType === 1 && (n.matches?.("article, video, header, main, nav") || n.querySelector?.("article, video, header, main")))) {
-        relevant = true;
+    return root;
+  }
+
+  function bindListeners() {
+    const markDirty = () => {
+      dirty = true;
+      scheduleSync();
+    };
+
+    window.addEventListener("scroll", markDirty, { passive: true, capture: true });
+    window.addEventListener("resize", markDirty, { passive: true });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) markDirty();
+    });
+
+    const mo = new MutationObserver((mutations) => {
+      if (document.hidden) return;
+      for (const m of mutations) {
+        if (m.target?.closest?.("#gq-overlay-root, #gq-toast, #gq-search-wrap, #gq-search-overlay")) {
+          continue;
+        }
+        dirty = true;
+        scheduleSync();
         break;
       }
-    }
-    if (relevant) scheduleEnhance(900);
-  });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+    });
+    mo.observe(document.documentElement, { childList: true, subtree: true });
 
-  scheduleEnhance(0);
-  onRouteChange();
-  watchBlankPage();
-  console.log("[Gramiqo] OLIN 1.1.b loaded. Keys: D=download C=caption F=fullscreen P=PiP /=search Ctrl+K=commands");
-}
+    setInterval(() => {
+      if (!document.hidden && settings.downloadBtn) {
+        dirty = true;
+        scheduleSync();
+      }
+    }, 800);
+  }
 
-/* Blank-page watchdog: if Mobile feel's iPhone UA leaves instagram.com an
-   empty shell (no readable content after load), say so with the one-tap
-   fix instead of silence. Only ever fires when Mobile feel is ON. */
-let blankWarned = false;
-function watchBlankPage() {
-  try {
-    setTimeout(() => {
+  function scheduleSync() {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      if (!dirty) return;
+      dirty = false;
       try {
-        if (blankWarned || !settings.mobileMode || document.hidden) return;
-        const main = document.querySelector("main");
-        const textLen = (main?.innerText || document.body?.innerText || "").trim().length;
-        const hasMedia = !!document.querySelector("main article, main video, main img, nav a[href]");
-        if (main && (textLen > 300 || hasMedia)) return; // page is alive
-        blankWarned = true;
-        toast("Instagram looks blank with Mobile feel ON — turn it OFF in the popup");
+        syncMediaPills();
       } catch {}
-    }, 12000);
-  } catch {}
-}
+    });
+  }
 
-/* ---------------- scheduler ---------------- */
+  function rebuildAllPills() {
+    for (const [, entry] of activePills) {
+      try { entry.el.remove(); } catch {}
+    }
+    activePills.clear();
+    dirty = true;
+    scheduleSync();
+  }
 
-function scheduleEnhance(delay = 900) {
-  if (enhanceScheduled) return;
-  enhanceScheduled = true;
-  const run = () => {
-    enhanceScheduled = false;
-    if (document.hidden) return;
+  /* ---------------- Visibility, clipping & strict deduplication ---------------- */
+
+  function isElementHiddenOrBlurred(el) {
     try {
-      enhanceAll();
-    } catch (e) {
-      console.warn("[Gramiqo] enhance failed", e);
+      let cur = el;
+      let steps = 0;
+      while (cur && cur.nodeType === 1 && steps < 6) {
+        const cs = getComputedStyle(cur);
+        if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") {
+          return true;
+        }
+        if (parseFloat(cs.opacity || "1") < 0.15) return true;
+        if (steps === 0 && cs.filter && cs.filter.includes("blur")) return true;
+        cur = cur.parentElement;
+        steps++;
+      }
+      return false;
+    } catch {
+      return true;
     }
-  };
-  // Idle callback keeps clicks smooth; fallback to timeout.
-  if (delay <= 0) {
-    if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 800 });
-    else setTimeout(run, 0);
-  } else {
-    setTimeout(() => {
-      if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 800 });
-      else run();
-    }, delay);
   }
-}
 
-function enhanceAll() {
-  if (location.hostname !== "www.instagram.com" && !location.hostname.endsWith(".instagram.com")) return;
-  // Isolated steps: one failing injector can never kill the rest.
-  const steps = [addMenuToPosts, enhanceReelsPage, enhanceProfilePage, enhanceEditPage, enhanceLinksEditor, enhanceTopSearch, makeAvatarsClickable];
-  for (const fn of steps) {
+  // Intersect element rect with viewport AND every clipping ancestor (overflow hidden/clip/scroll/auto).
+  // Eliminates preloaded next/previous reels and off-screen carousel slides!
+  function getClippedRect(el) {
     try {
-      fn();
-    } catch (e) {
-      console.warn("[Gramiqo] enhance step failed", fn && fn.name, e);
+      const raw = el.getBoundingClientRect();
+      if (!raw || raw.width < 180 || raw.height < 160) return null;
+
+      let left = Math.max(0, raw.left);
+      let top = Math.max(0, raw.top);
+      let right = Math.min(window.innerWidth, raw.right);
+      let bottom = Math.min(window.innerHeight, raw.bottom);
+
+      let parent = el.parentElement;
+      let depth = 0;
+      while (parent && parent !== document.documentElement && depth < 14) {
+        const cs = getComputedStyle(parent);
+        const ovX = cs.overflowX || cs.overflow || "";
+        const ovY = cs.overflowY || cs.overflow || "";
+        if (/hidden|clip|scroll|auto/.test(ovX) || /hidden|clip|scroll|auto/.test(ovY)) {
+          const pr = parent.getBoundingClientRect();
+          if (/hidden|clip|scroll|auto/.test(ovX)) {
+            left = Math.max(left, pr.left);
+            right = Math.min(right, pr.right);
+          }
+          if (/hidden|clip|scroll|auto/.test(ovY)) {
+            top = Math.max(top, pr.top);
+            bottom = Math.min(bottom, pr.bottom);
+          }
+        }
+        parent = parent.parentElement;
+        depth++;
+      }
+
+      const width = right - left;
+      const height = bottom - top;
+      if (width < 160 || height < 140) return null;
+
+      const visArea = width * height;
+      const rawArea = raw.width * raw.height;
+      // Require at least 30% of the video/photo to actually be visible on screen
+      if (visArea / rawArea < 0.3) return null;
+
+      return { left, top, right, bottom, width, height, rawTop: raw.top, rawRight: raw.right, visArea };
+    } catch {
+      return null;
     }
   }
-}
 
-function onRouteChange() {
-  cleanupStaleInjects();
-  applyTheme();
-  applyWideFeed();
-  applyMobileFrame();
-  scheduleEnhance(100);
-}
-
-function cleanupStaleInjects() {
-  // Top-search pill only belongs on feed-class pages; SPA nav can leave
-  // it behind in a persisting <main> — pull it so it re-injects cleanly.
-  try {
-    const ts = document.querySelector("#inta-top-search");
-    if (ts) {
-      const p = pathName();
-      const allow = p === "/" || p.startsWith("/explore") || p.startsWith("/reels") || p.startsWith("/reel");
-      if (!allow || (!settings.mobileMode && !settings.profileTools)) ts.remove();
-    }
-  } catch {}
-  // Remove bars whose anchor is gone (SPA nav), so they re-inject cleanly.
-  for (const id of ["#inta-profile-bar", "#inta-edit-helper", "#inta-top-search", "#inta-links-btn"]) {
-    const el = document.querySelector(id);
-    if (el && !el.isConnected) el.remove();
+  function getActiveDialog() {
+    const dialogs = [...document.querySelectorAll('div[role="dialog"]')].filter((d) => {
+      if (d.closest("#gq-search-overlay")) return false;
+      try {
+        const r = d.getBoundingClientRect();
+        return r.width > 240 && r.height > 200 && getComputedStyle(d).visibility !== "hidden";
+      } catch {
+        return false;
+      }
+    });
+    return dialogs.length ? dialogs[dialogs.length - 1] : null;
   }
-  // If profileTools turned off, remove our UI.
-  if (!settings.profileTools) {
-    document.querySelector("#inta-profile-bar")?.remove();
-    document.querySelector("#inta-edit-helper")?.remove();
-    document.querySelector("#inta-links-btn")?.remove();
-    document.querySelector("#inta-links-modal")?.remove();
-  }
-  if (!settings.profileTools && !settings.mobileMode) {
-    document.querySelector("#inta-top-search")?.remove();
-  }
-  if (!settings.hdPfp) {
-    document.querySelectorAll(".inta-avatar-badge").forEach((b) => b.remove());
-  }
-}
 
-/* ---------------- route helpers ---------------- */
-
-function pathName() {
-  return location.pathname || "/";
-}
-
-function getProfileUsername() {
-  const m = pathName().match(/^\/([A-Za-z0-9._]{1,30})\/?(?:\?.*)?$/);
-  if (!m) return null;
-  if (RESERVED.has(m[1].toLowerCase())) return null;
-  return m[1];
-}
-
-function isEditPage() {
-  const p = pathName();
-  return (
-    p.startsWith("/accounts/") ||
-    p.startsWith("/settings/") ||
-    p === "/settings" ||
-    p.startsWith("/emails/")
-  );
-}
-
-// Only the profile-edit form gets the helper (not every settings list).
-function isProfileEditForm() {
-  const p = pathName();
-  return p === "/accounts/edit/" || p === "/accounts/edit" || p.startsWith("/accounts/password/change");
-}
-
-/* ---------------- media finding (class-name agnostic) ---------------- */
-
-function getVisibleMedia() {
-  try {
+  function centerScore(rect) {
     const cx = window.innerWidth / 2;
     const cy = window.innerHeight / 2;
-    const el = document.elementFromPoint(cx, cy);
-    if (!el) return null;
-
-    const video =
-      el.closest?.("video") || el.querySelector?.("video") || findCenterVideo();
-    const article = el.closest?.("article") || findCenterArticle();
-
-    let img = null;
-    if (article) {
-      const imgs = [...article.querySelectorAll("img")].filter(
-        (i) => i.naturalWidth > 200 && !isJunkImg(i)
-      );
-      imgs.sort((a, b) => b.naturalWidth * b.naturalHeight - a.naturalWidth * a.naturalHeight);
-      img = imgs[0] || null;
-    }
-    if (!img) img = findCenterImage();
-
-    if (video) {
-      const url =
-        video.currentSrc || video.src || video.querySelector("source")?.src || "";
-      if (url) return { type: "video", el: video, url };
-    }
-    if (img) return { type: "image", el: img, url: pickBestSrc(img) };
-    if (video) return { type: "video", el: video, url: "" }; // blob w/o url yet
-    return null;
-  } catch {
-    return null;
+    const midX = (rect.left + rect.right) / 2;
+    const midY = (rect.top + rect.bottom) / 2;
+    const dist = Math.hypot(midX - cx, midY - cy);
+    return rect.visArea - dist * 400;
   }
-}
 
-function isJunkImg(img) {
-  const s = (img.src || "").toLowerCase();
-  return s.includes("s150x150") || s.includes("emoji") || s.includes("sprite");
-}
-
-function findCenterVideo() {
-  return bestInViewport([...document.querySelectorAll("video")]);
-}
-
-function findCenterImage() {
-  const imgs = [...document.querySelectorAll("article img, main img")].filter(
-    (i) => i.naturalWidth > 300 && i.getBoundingClientRect().height > 150
-  );
-  return bestInViewport(imgs);
-}
-
-function findCenterArticle() {
-  const arts = [...document.querySelectorAll("article")];
-  return bestInViewport(arts);
-}
-
-function bestInViewport(els) {
-  let best = null;
-  let bestScore = -Infinity;
-  const cy = window.innerHeight / 2;
-  for (const el of els) {
-    let r;
+  function isPointOwnedBy(el, x, y) {
     try {
-      r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(x, y);
+      if (!hit) return false;
+      if (hit === el || el.contains(hit)) return true;
+      // Instagram puts a transparent click-overlay div directly over the <video>
+      // sharing a close common container — accept if hit & el share an immediate media wrapper.
+      const common = el.closest("article") || el.closest('div[role="dialog"]') || el.parentElement?.parentElement;
+      return Boolean(common && common.contains(hit));
     } catch {
-      continue;
-    }
-    if (!r || r.bottom < 0 || r.top > window.innerHeight || r.width < 50) continue;
-    const centerDist = Math.abs(r.top + r.height / 2 - cy);
-    const score = r.width * r.height - centerDist * 2;
-    if (score > bestScore) {
-      bestScore = score;
-      best = el;
+      return false;
     }
   }
-  return best;
-}
 
-function pickBestSrc(img) {
-  try {
-    if (img.srcset) {
-      // srcset: "url 640w, url 1080w" — pick the LARGEST w descriptor,
-      // not just the last entry (order is not guaranteed).
-      let best = "";
-      let bestW = -1;
-      for (const part of img.srcset.split(",")) {
-        const tokens = part.trim().split(/\s+/);
-        const u = tokens[0] || "";
-        if (!u.startsWith("http")) continue;
-        const desc = tokens[1] || "";
-        const w = /^(\d+)w$/.test(desc) ? Number(RegExp.$1) : 0;
-        if (w >= bestW) {
-          bestW = w;
-          best = u;
-        }
-      }
-      if (best) return best;
-      const parts = img.srcset.split(",").map((s) => s.trim().split(" "));
-      const last = parts[parts.length - 1]?.[0];
-      if (last && last.startsWith("http")) return last;
-    }
-  } catch {}
-  return img.currentSrc || img.src || "";
-}
-
-function sanitizeDlName(name, fallbackExt) {
-  let s = String(name || "")
-    .replace(/[\\/:*?"<>|#]+/g, "-")
-    .replace(/\s+/g, "-")
-    .slice(0, 120);
-  if (!/\.[a-z0-9]{2,5}$/i.test(s)) s += "." + (fallbackExt || "jpg");
-  return s;
-}
-
-function hdUpgrade(url) {
-  if (!url) return url;
-  try {
-    // Only rewrite CDN thumbs: signed non-CDN URLs break when mutated.
-    if (!/cdninstagram\.com|fbcdn\.net/i.test(String(url))) return String(url);
-    return String(url)
-      .replace(/s\d+x\d+/g, "s1080x1080")
-      .replace(/([?&])w=\d+/g, "$1w=1080");
-  } catch {
-    return url;
+  function rectsOverlapSignificantly(a, b) {
+    const ox = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+    const oy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    const overlap = ox * oy;
+    if (overlap <= 0) return false;
+    const minArea = Math.min(a.visArea, b.visArea);
+    return overlap / minArea > 0.2;
   }
-}
 
-/* ---------------- download ---------------- */
+  function collectTargets() {
+    // Hide all pills while search slide-over is open
+    const searchOv = document.getElementById("gq-search-overlay");
+    if (searchOv && searchOv.style.display !== "none") return [];
 
-function downloadUrl(url, filename) {
-  if (!url) return toast("No media found");
-  const safeName = sanitizeDlName(filename || `gramiqo-${Date.now()}.jpg`);
-  // MSE/DASH blob: URLs (video.src = blob:...) are MediaSource handles, NOT
-  // fetchable bytes — fetch() on them always fails. Never attempt it for
-  // video: report protected instead of a fake "Downloading…" that dies.
-  if (url.startsWith("blob:")) {
-    // Rare image-blob case: small, fetchable. Try once with a size guard.
-    toast("Downloading…");
-    fetch(url)
-      .then((r) => {
-        if (!r.ok) throw new Error("fetch " + r.status);
-        return r.blob();
-      })
-      .then((blob) => {
-        if (!blob || blob.size < 1024) throw new Error("empty");
-        if (blob.size > 120 * 1024 * 1024) throw new Error("too-large");
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = safeName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(a.href), 15000);
-        toast("Downloading…");
-      })
-      .catch(() => toast("Can't download this video (protected stream)"));
-    return;
-  }
-  toast("Downloading…"); // instant feedback — the wait popup, before any work
-  try {
-    chrome.runtime.sendMessage({ type: "GRAMI_DOWNLOAD", url, filename: safeName }, (res) => {
-      if (chrome.runtime.lastError || !res?.ok) {
-        const err = String(res?.error || chrome.runtime.lastError?.message || "");
-        if (/blob/i.test(err)) toast("Can't download this video (protected stream)");
-        else if (/bad-url/i.test(err)) toast("Can't download this link");
-        else toast("Download blocked — right-click > Save");
-      }
-      // Success was already announced instantly above — stay quiet.
-    });
-  } catch {
-    toast("Download unavailable here");
-  }
-}
+    const path = location.pathname || "/";
+    const isReelView = path.startsWith("/reel") || path.startsWith("/reels");
+    const isStoryView = path.includes("/stories/");
+    const topDialog = getActiveDialog();
+    const singleFocusMode = isReelView || isStoryView || Boolean(topDialog);
+    const scopeRoot = topDialog || document;
 
-async function downloadVisibleMedia() {
-  if (!settings.downloadBtn) return toast("Enable Download in popup first");
-  const m = getVisibleMedia();
-  if (!m) return toast("Scroll to a photo/reel first");
-  if (m.type !== "video") {
-    // Center fell on a poster image (reel not playing yet) — still get the
-    // full-quality video, not the JPG cover.
-    try {
-      const dl = gramiqoDl();
-      const code = reelCodeNear(m.el) || shortcodeHint(location.href);
-      if (dl && code) {
-        toast("Finding video…");
-        const prog = await dl.fetchProgressiveMp4(code);
-        if (prog && /^https?:\/\//.test(prog)) {
-          return downloadUrl(prog, sanitizeDlName(`gramiqo-video-${Date.now()}.mp4`));
-        }
-      }
-    } catch {}
-    if (!m.url || m.url.startsWith("blob:")) return toast("Image still loading — wait a second");
-    return downloadUrl(hdUpgrade(m.url), sanitizeDlName(`gramiqo-image-${Date.now()}.jpg`));
-  }
-  // Video: element blob URLs are not savable — resolve the real .mp4 first.
-  toast("Finding video…");
-  const r = await resolveDownloadUrl(m.el, location.href);
-  if (!r.url) {
-    if (r.protected) { protectedFallback(location.href, `gramiqo-video-${Date.now()}.mp4`); return; }
-    return toast("Video still loading — wait a second");
-  }
-  downloadUrl(r.url, sanitizeDlName(`gramiqo-video-${Date.now()}.mp4`));
-}
+    const rawCandidates = [];
 
-// Resolve the BEST savable video URL: element URL → network-remembered
-// direct file → page og:video → protected (never blob: MSE handles).
-// Blob/MSE streams are what Instagram protects — the remembered .mp4 beats
-// them every time. Segment-only network memory (DASH slices) is treated as
-// protected: downloading it yields a corrupt file, so we refuse honestly.
-function sendMsg(msg) {
-  return new Promise((resolve) => {
-    let done = false;
-    const timer = setTimeout(() => {
-      if (!done) {
-        done = true;
-        resolve(null);
-      }
-    }, 5000);
-    try {
-      chrome.runtime.sendMessage(msg, (res) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        if (chrome.runtime.lastError) resolve(null);
-        else resolve(res || null);
+    // 1. Collect genuinely visible, unblurred, unclipped <video> elements
+    for (const v of scopeRoot.querySelectorAll("video")) {
+      if (v.closest("#gq-search-wrap, #gq-search-overlay")) continue;
+      if (isElementHiddenOrBlurred(v)) continue;
+      const rect = getClippedRect(v);
+      if (!rect) continue;
+
+      // Prefer actively playing video on Reels/Stories
+      const playBonus = !v.paused && v.readyState >= 2 ? 250000 : 0;
+      rawCandidates.push({
+        el: v,
+        type: "video",
+        rect,
+        score: centerScore(rect) + playBonus,
+        container: v.closest("article") || topDialog || null,
       });
-    } catch {
-      if (!done) {
-        done = true;
-        clearTimeout(timer);
-        resolve(null);
+    }
+
+    // In single-focus views (/reels/, /reel/, /stories/, or modal dialog):
+    // STRICTLY ONE pill for the active centered video (or image if photo modal/story)
+    if (singleFocusMode) {
+      if (rawCandidates.length) {
+        rawCandidates.sort((a, b) => b.score - a.score);
+        return [rawCandidates[0]];
       }
+      // Fallback: photo-only dialog or image story
+      const imgs = [...scopeRoot.querySelectorAll("img")].filter((img) => {
+        if (img.closest("#gq-search-wrap, #gq-search-overlay")) return false;
+        const s = (img.src || "").toLowerCase();
+        if (!s || s.includes("s150x150") || s.includes("emoji") || s.includes("sprite")) return false;
+        if (img.naturalWidth < 300 || isElementHiddenOrBlurred(img)) return false;
+        return Boolean(getClippedRect(img));
+      });
+      if (imgs.length) {
+        const mapped = imgs
+          .map((img) => {
+            const rect = getClippedRect(img);
+            return rect ? { el: img, type: "image", rect, score: centerScore(rect) } : null;
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.score - a.score);
+        if (mapped.length) return [mapped[0]];
+      }
+      return [];
     }
-  });
-}
-function pageVideoUrl() {
-  try {
-    const p = pathName();
-    if (!/^\/p\/[^/]+\/?$/.test(p) && !/^\/reel\/[^/]+\/?$/.test(p)) return "";
-    const meta = document.querySelector('meta[property="og:video"], meta[property="og:video:secure_url"]');
-    const u = meta?.getAttribute("content") || meta?.content || "";
-    return /^https?:\/\//.test(u) ? u : "";
-  } catch { return ""; }
-}
-function gramiqoDl() {
-  try { return window.GramiqoDl || null; } catch { return null; }
-}
-function shortcodeHint(fallbackLink) {
-  try {
-    const dl = gramiqoDl();
-    if (fallbackLink && dl) {
-      const c = dl.shortcodeFromUrl(fallbackLink);
-      if (c) return c;
+
+    // Feed / Profile / Explore mode: strictly AT MOST ONE pill per <article> + no overlapping pills
+    const chosen = [];
+    const seenContainers = new Set();
+
+    // Pick best video first per container
+    rawCandidates.sort((a, b) => b.score - a.score);
+    for (const c of rawCandidates) {
+      if (c.container && seenContainers.has(c.container)) continue;
+      if (chosen.some((x) => rectsOverlapSignificantly(x.rect, c.rect))) continue;
+      if (c.container) seenContainers.add(c.container);
+      chosen.push(c);
     }
-  } catch {}
-  try { return gramiqoDl()?.pageShortcode() || ""; } catch { return ""; }
-}
-function diag(tag, msg) { try { console.log("[Gramiqo:" + tag + "] " + msg); } catch {} }
-async function resolveDownloadUrl(video, hintLink) {
-   try {
-     const cur = video ? (video.currentSrc || video.src || "") : "";
-     diag("resolve", "cur=" + (cur ? cur.slice(0, 60) : "EMPTY"));
-     if (/^https?:\/\//.test(cur) && !cur.startsWith("blob:") && !/bytestart|byteend/i.test(cur)) return { url: cur, via: "direct" };
-     try {
-       const dom = gramiqoDl()?.scanDomVideo?.();
-       diag("resolve", "dom=" + (dom ? dom.slice(0, 60) : "EMPTY"));
-       if (dom && /^https?:\/\//.test(dom)) return { url: dom, via: "dom" };
-     } catch {}
-     const remembered = await sendMsg({ type: "GRAMI_GET_MEDIA" });
-     diag("resolve", "remembered=" + (remembered ? JSON.stringify({url: remembered.url?.slice(0, 40), partial: remembered.partial}) : "null"));
-     if (remembered?.url && /^https?:\/\//.test(remembered.url) && !/bytestart|byteend/i.test(remembered.url)) return { url: remembered.url, via: "network" };
-     const og = pageVideoUrl();
-     diag("resolve", "og=" + (og ? og.slice(0, 60) : "EMPTY"));
-     if (og) return { url: og, via: "page" };
-     try {
-       const dl = gramiqoDl();
-       const code = shortcodeHint(hintLink);
-       diag("resolve", "code=" + (code || "EMPTY"), "dl=" + !!dl);
-       if (dl && code) {
-         const prog = await dl.fetchProgressiveMp4(code);
-         diag("resolve", "prog=" + (prog ? prog.slice(0, 60) : "EMPTY"));
-         if (prog && /^https?:\/\//.test(prog)) return { url: prog, via: "progressive" };
-       }
-     } catch {}
-     if (remembered?.partial) return { url: "", via: "", protected: true };
-     if (cur && cur.startsWith("blob:")) return { url: "", via: "", protected: true };
-     if (cur) return { url: cur, via: "blob" };
-   } catch {}
-   return { url: "", via: "" };
- }
-function protectedFallback(hintLink, filename) {
-  try {
-    const dl = gramiqoDl();
-    if (dl) {
-      const code = shortcodeHint(hintLink);
-      const pageUrl = code ? dl.pageUrlForShortcode(code) : location.href;
-      dl.showProtectedFallback(pageUrl, filename || `gramiqo-${Date.now()}.mp4`);
-      return;
+
+    // Photo-only <article> posts
+    for (const art of document.querySelectorAll("article")) {
+      if (seenContainers.has(art)) continue;
+      if (art.querySelector("video")) continue;
+      const imgs = [...art.querySelectorAll("img")].filter((img) => {
+        const s = (img.src || "").toLowerCase();
+        if (!s || s.includes("s150x150") || s.includes("emoji") || s.includes("sprite")) return false;
+        if (img.naturalWidth < 260 || isElementHiddenOrBlurred(img)) return false;
+        return Boolean(getClippedRect(img));
+      });
+      if (!imgs.length) continue;
+      const best = imgs
+        .map((img) => ({ el: img, type: "image", rect: getClippedRect(img) }))
+        .filter((x) => x.rect)
+        .sort((a, b) => b.rect.visArea - a.rect.visArea)[0];
+      if (!best) continue;
+      if (chosen.some((x) => rectsOverlapSignificantly(x.rect, best.rect))) continue;
+      seenContainers.add(art);
+      chosen.push(best);
     }
-  } catch {}
-  toast("Can't download this video (protected stream)");
-}
 
-/* Audio download was removed in v1.1.6 (OLIN 1.1.f) per owner request.
-   Video/image downloads (resolveDownloadUrl + downloadUrl) are untouched. */
+    return chosen;
+  }
 
-function articleMedia(article) {
-   const video = article.querySelector("video");
-   const vUrl = video
-     ? video.currentSrc || video.src || video.querySelector("source")?.src || ""
-     : "";
-   diag("articleMedia", "vUrl=" + (vUrl ? vUrl.slice(0, 50) : "EMPTY") + " video=" + !!video);
-   if (vUrl) return { type: "video", url: vUrl, el: video };
-  // network memory (the blob: URL itself is never downloadable).
-  if (vUrl) return { type: "video", url: vUrl, el: video };
-  const imgs = [...article.querySelectorAll("img")]
-    .filter((i) => i.naturalWidth > 200 && !isJunkImg(i));
-  imgs.sort((a, b) => b.naturalWidth - a.naturalWidth);
-  if (imgs[0]) return { type: "image", url: pickBestSrc(imgs[0]), el: imgs[0] };
-  return null;
-}
-
-function addMenuToPosts() {
-  bindMenuDismiss();
-  document.querySelectorAll("article").forEach((article) => {
-    if (article.querySelector(":scope > .inta-menu-wrap")) return;
-    // Upgrade path: remove legacy single buttons.
-    article.querySelectorAll(":scope > .inta-dl, :scope > .inta-copy").forEach((b) => { try { b.remove(); } catch {} });
+  function findLinkHint(mediaEl) {
     try {
-      if (getComputedStyle(article).position === "static") article.style.position = "relative";
-    } catch {}
-    const wrap = document.createElement("div");
-    wrap.className = "inta-menu-wrap";
-    const btn = document.createElement("button");
-    btn.className = "inta-menu";
-    btn.type = "button";
-    btn.textContent = "•••";
-    btn.title = "Post actions (Gramiqo)";
-    btn.setAttribute("aria-label", "Post actions");
-    swallowToggle(btn);
-    const pop = document.createElement("div");
-    pop.className = "inta-menu-pop";
-    pop.setAttribute("role", "menu");
-    try { pop.style.display = "none"; } catch {} // hidden even if CSS fails
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const was = pop.classList.contains("open");
-      closeAllMenus(null);
-      try { document.querySelectorAll(".inta-menu-pop").forEach((p) => { p.style.display = "none"; }); } catch {}
-      if (!was) {
-        pop.classList.add("open");
-        try { pop.style.display = "block"; } catch {}
+      const scope = mediaEl.closest("article") || mediaEl.closest('div[role="dialog"]');
+      if (scope) {
+        const a = scope.querySelector('a[href*="/reel/"], a[href*="/p/"]');
+        const href = a?.getAttribute("href") || "";
+        if (href) return href.startsWith("http") ? href : "https://www.instagram.com" + href;
       }
-    });
-    if (settings.downloadBtn) {
-      pop.appendChild(menuRow("download", "Download", async () => {
-        const media = articleMedia(article);
-        if (!media) return toast("No media found in this post");
-        const linkHint = articleLink(article) || location.href;
-        // VIDEO FIRST: reels often render only their poster <img> until played.
-        // Never save that poster as "the download" — resolve the full-quality
-        // .mp4 via the shortcode before falling back to JPG (photo posts only).
-        if (media.type !== "video") {
-           diag("feed-dl", "type=image media.url=" + (media.url ? media.url.slice(0, 50) : "EMPTY"));
-           toast("Finding video…");
-           try {
-             const dl = gramiqoDl();
-             const code = shortcodeHint(linkHint);
-             diag("feed-dl", "code=" + (code || "EMPTY") + " dl=" + !!dl);
-             if (dl && code) {
-               const prog = await dl.fetchProgressiveMp4(code);
-               diag("feed-dl", "prog=" + (prog ? prog.slice(0, 50) : "EMPTY"));
-               if (prog && /^https?:\/\//.test(prog)) {
-                 return downloadUrl(prog, sanitizeDlName(`gramiqo-video-${Date.now()}.mp4`));
-               }
-             }
-           } catch {}
-          // No video track for this shortcode → true photo post: save full-res JPG.
-          if (!media.url || media.url.startsWith("blob:")) return toast("Image still loading — wait a second");
-          const ext = /\.png(\?|#|$)/i.test(media.url) ? "png" : /\.webp(\?|#|$)/i.test(media.url) ? "webp" : "jpg";
-          return downloadUrl(hdUpgrade(media.url), sanitizeDlName(`gramiqo-image-${Date.now()}.${ext}`));
+      let node = mediaEl.parentElement;
+      let guard = 0;
+      while (node && guard < 10) {
+        const codes = new Set();
+        for (const a of node.querySelectorAll?.('a[href^="/reel/"]') || []) {
+          const m = (a.getAttribute("href") || "").match(/^\/reel\/([A-Za-z0-9_-]+)/);
+          if (m) codes.add(m[1]);
         }
-        toast("Finding video…");
-        const v = media.el || article.querySelector("video");
-        const fname = sanitizeDlName(`gramiqo-video-${Date.now()}.mp4`);
-        // One-click local bridge first (if ytdlp-server.py is running it
-        // saves instantly with zero paste). Null when not running — falls
-        // through to the normal resolver silently.
-        try {
-          const dl = gramiqoDl();
-          if (dl) {
-            const bridged = await dl.tryLocalBridge(linkHint, fname);
-            if (bridged && bridged.saved) { toast("Saved via local yt-dlp bridge!"); return; }
-          }
-        } catch {}
-        const r = await resolveDownloadUrl(v, linkHint);
-        if (!r.url) {
-          if (r.protected) { protectedFallback(linkHint, fname); return; }
-          return toast("Video still loading — wait a second");
+        if (codes.size === 1) {
+          return "https://www.instagram.com/reel/" + [...codes][0] + "/";
         }
-        downloadUrl(r.url, fname);
-      }));
-    }
-    if (settings.downloadBtn) {
-      pop.appendChild(menuRow("copy", "Copy yt-dlp command", () => {
-        try {
-          const dl = gramiqoDl();
-          const linkHint = articleLink(article) || location.href;
-          if (dl) { dl.copyYtDlp(dl.ytdlpCommand(linkHint, `gramiqo-${Date.now()}.mp4`), "yt-dlp command copied — paste in terminal!"); return; }
-        } catch {}
-        toast("yt-dlp helper not loaded — reload IG tab");
-      }));
-    }
-    if (settings.copyCaption) {
-      pop.appendChild(menuRow("copy", "Copy caption", () => {
-        const t = articleCaption(article);
-        if (!t) return toast("No caption found");
-        copyText(t, "Caption copied!");
-      }));
-    }
-    if (settings.hashtagTools) {
-      pop.appendChild(menuRow("hash", "Copy hashtags", () => {
-        const tags = articleHashtags(article);
-        if (!tags.length) return toast("No hashtags here");
-        copyText(tags.join(" "), `${tags.length} hashtags copied!`);
-      }));
-    }
-    pop.appendChild(menuRow("link", "Copy link", () => {
-      const href = articleLink(article);
-      if (!href) return toast("No link found here");
-      copyText(href, "Post link copied!");
-    }));
-    wrap.appendChild(btn);
-    wrap.appendChild(pop);
-    article.appendChild(wrap);
-  });
-}
-
-/* ---------------- one menu per post (super-simple UI) ----------------
-   A single ⋯ button on each article; every action lives in its dropdown:
-   Download, Copy caption, Copy hashtags, Copy link.
-   PC look (adapts to IG light/dark via system colors), mobile system
-   underneath. Legacy single buttons are removed on sight (upgrade path). */
-let menuDocBound = false;
-function closeAllMenus(except) {
-  try {
-    // Hide by selector WITHOUT the .open filter: class and inline display
-    // can never desync into a stuck-open dropdown again.
-    document.querySelectorAll(".inta-menu-pop").forEach((p) => {
-      if (p !== except) {
-        try { p.classList.remove("open"); } catch {}
-        try { p.style.display = "none"; } catch {}
+        if (node.tagName === "MAIN") break;
+        node = node.parentElement;
+        guard++;
       }
-    });
-  } catch {}
-}
-function bindMenuDismiss() {
-  if (menuDocBound) return;
-  menuDocBound = true;
-  document.addEventListener("click", (e) => {
-    try {
-      if (!e.target?.closest?.(".inta-menu-wrap")) closeAllMenus(null);
     } catch {}
-  }, true);
-  document.addEventListener("keydown", (e) => {
-    try { if (e.key === "Escape") closeAllMenus(null); } catch {}
-  }, true);
-}
-function articleCaption(article) {
-  try {
-    const texts = [...article.querySelectorAll("span, div[dir='auto']")]
-      .map((el) => (el.innerText || "").trim())
-      .filter((t) => t.length > 20 && t.includes(" "));
-    texts.sort((a, b) => b.length - a.length);
-    return texts[0] || "";
-  } catch { return ""; }
-}
-function articleHashtags(article) {
-  try {
-    const found = (article.innerText || "").match(/#[\p{L}\p{N}_]+/gu);
-    return found ? [...new Set(found)] : [];
-  } catch { return []; }
-}
-function articleLink(article) {
-  try {
-    const a = article.querySelector('a[href^="/p/"], a[href^="/reel/"], a[href*="/p/"], a[href*="/reel/"]');
-    const href = a?.getAttribute("href") || "";
-    if (!href) return "";
-    return href.startsWith("http") ? href : "https://www.instagram.com" + href;
-  } catch { return ""; }
-}
-function menuRow(icon, label, fn) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "inta-menu-row";
-  try { b.style.display = "block"; b.style.width = "100%"; } catch {} // stacked even if CSS fails
-  b.innerHTML = ic(icon, 15) + "<span></span>";
-  b.lastChild.textContent = label;
-  swallowToggle(b);
-  b.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    try { closeAllMenus(null); } catch {}
-    try { fn(); } catch {}
-  });
-  return b;
-}
-// Instagram toggles video play on pointerdown/mousedown of the container —
-// a bubble-phase click stop is NOT enough when the video layer paints over
-// us. Swallow the whole gesture family on our controls so taps can never
-// leak through to the video underneath.
-function swallowToggle(el) {
-  try {
-    for (const t of ["pointerdown", "mousedown", "touchstart"]) {
-      el.addEventListener(t, (e) => {
-        try { e.stopPropagation(); } catch {}
-      }, true);
-    }
-  } catch {}
-}
-
-// Legacy single-button builders removed: addMenuToPosts() owns articles now
-// (one ⋯ menu per post). Kept as no-ops in case any older tick calls them.
-
-/* ---------------- copy caption ---------------- */
-
-function findVisibleCaption() {
-  try {
-    const m = getVisibleMedia();
-    const scope = m?.el?.closest("article") || document.querySelector("article");
-    if (!scope) return "";
-    const candidates = [...scope.querySelectorAll("span, div[dir='auto'], h1")]
-      .map((el) => (el.innerText || "").trim())
-      .filter((t) => t.length > 20 && t.includes(" "));
-    candidates.sort((a, b) => b.length - a.length);
-    return candidates[0] || "";
-  } catch {
-    return "";
+    return location.href;
   }
-}
 
-function copyVisibleCaption() {
-  if (!settings.copyCaption) return toast("Enable Copy Caption in popup first");
-  const text = findVisibleCaption();
-  if (!text) return toast("No caption found");
-  copyText(text, "Caption copied!");
-}
-
-function copyText(text, okMsg) {
-  if (navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(text).then(
-      () => toast(okMsg || "Copied!"),
-      () => fallbackCopy(text, okMsg)
-    );
-  } else {
-    fallbackCopy(text, okMsg);
-  }
-}
-
-function fallbackCopy(text, okMsg) {  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand("copy");
-    ta.remove();
-    toast(okMsg || "Copied!");
-  } catch {
-    toast("Copy failed");
-  }
-}
-
-/* ---------------- HD profile pic + modal ---------------- */
-
-function findAvatarImg() {
-  const header = document.querySelector("header");
-  const scope = header || document;
-  const imgs = [...scope.querySelectorAll("img")];
-  // Prefer instagram CDN avatar, biggest in header.
-  const cdn = imgs.filter(
-    (i) => /cdninstagram|fbcdn/i.test(i.src || "") && i.naturalWidth >= 40
-  );
-  if (cdn.length) {
-    cdn.sort((a, b) => b.naturalWidth - a.naturalWidth);
-    return cdn[0];
-  }
-  // Fallback: largest header img that isn't a logo.
-  const rest = imgs.filter((i) => i.naturalWidth >= 80);
-  rest.sort((a, b) => b.naturalWidth - a.naturalWidth);
-  return rest[0] || null;
-}
-
-function openHdProfilePic() {
-  if (!settings.hdPfp) return toast("Enable HD Pic in popup first");
-  const avatar = findAvatarImg();
-  if (!avatar || !avatar.src) return toast("Open a profile page first");
-  const hd = hdUpgrade(pickBestSrc(avatar));
-  openModal(hd, getProfileUsername() || "profile");
-}
-
-function openModal(imgUrl, username) {
-  closeModal();
-  const wrap = document.createElement("div");
-  wrap.id = "inta-modal";
-  wrap.innerHTML = `
-    <div class="inta-modal-backdrop" data-close="1"></div>
-    <div class="inta-modal-card" role="dialog" aria-label="HD profile picture">
-      <img class="inta-modal-img" src="" alt="HD profile picture" />
-      <div class="inta-modal-row">
-        <span class="inta-modal-user"></span>
-        <span class="inta-modal-actions">
-          <button type="button" data-mact="download">${ic("download", 14)}<span>Download</span></button>
-          <button type="button" data-mact="open">${ic("external", 14)}<span>Full size</span></button>
-          <button type="button" data-mact="close">${ic("x", 14)}<span>Close</span></button>
-        </span>
-      </div>
-    </div>`;
-  wrap.querySelector(".inta-modal-img").src = imgUrl;
-  wrap.querySelector(".inta-modal-user").textContent = "@" + username;
-  wrap.addEventListener("click", (e) => {
-    const closer = e.target.closest?.("[data-close]");
-    const btn = e.target.closest?.("[data-mact]");
-    if (closer) return closeModal();
-    if (!btn) return;
-    const act = btn.dataset.mact;
-    if (act === "close") closeModal();
-    if (act === "open") window.open(imgUrl, "_blank", "noopener");
-    if (act === "download") downloadUrl(imgUrl, `gramiqo-pfp-${username}-${Date.now()}.jpg`);
-  });
-  document.documentElement.appendChild(wrap);
-  document.addEventListener("keydown", escClose, { once: true });
-}
-
-function escClose(e) {
-  if (e.key === "Escape") closeModal();
-}
-
-function closeModal() {
-  document.querySelector("#inta-modal")?.remove();
-}
-
-// Non-destructive: small HD badge on avatars, avatar click untouched (stories still work).
-function makeAvatarsClickable() {
-  if (!settings.hdPfp) return;
-  const username = getProfileUsername();
-  if (!username) return;
-  const header = document.querySelector("header");
-  if (!header) return;
-  const avatar = findAvatarImg();
-  if (!avatar || avatar.dataset.intaBadge) return;
-  avatar.dataset.intaBadge = "1";
-  const badge = document.createElement("button");
-  badge.type = "button";
-  badge.className = "inta-avatar-badge";
-  badge.innerHTML = ic("search", 11) + "<span>HD</span>";
-  badge.title = "View HD profile picture";
-  badge.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    openHdProfilePic();
-  });
-  try {
-    const parent = avatar.parentElement;
-    if (parent) {
-      if (getComputedStyle(parent).position === "static") parent.style.position = "relative";
-      parent.appendChild(badge);
-    }
-  } catch {}
-}
-
-/* ---------------- profile page (mobile-like) ---------------- */
-
-function enhanceProfilePage() {
-  if (!settings.profileTools && !settings.hdPfp) return;
-  const username = getProfileUsername();
-  if (!username) return;
-  // Inject AFTER the header, never inside it — appending inside header
-  // flex broke stats layout ("follower s / followin g" wrap in screenshot).
-  const header = document.querySelector("header");
-  if (!header || !header.parentElement) return;
-  if (document.querySelector("#inta-profile-bar")) return;
-
-  const bar = document.createElement("div");
-  bar.id = "inta-profile-bar";
-  bar.innerHTML = `
-    <button type="button" data-pact="hd" title="View HD profile picture">${ic("user")}<span>HD Pic</span></button>
-    <button type="button" data-pact="copy" title="Copy profile link">${ic("link")}<span>Copy link</span></button>
-    <button type="button" data-pact="avatar" title="Download HD avatar">${ic("download")}<span>Avatar</span></button>
-    <button type="button" data-pact="stats" title="Copy name, stats and bio as text">${ic("chart")}<span>Stats</span></button>
-    <button type="button" data-pact="edit" title="Edit your profile">${ic("edit")}<span>Edit profile</span></button>
-  `;
-  bar.addEventListener("click", (e) => {
-    const btn = e.target.closest?.("[data-pact]");
-    if (!btn) return;
-    const act = btn.dataset.pact;
-    const profileUrl = `https://www.instagram.com/${username}/`;
-    if (act === "hd") openHdProfilePic();
-    if (act === "copy") copyText(profileUrl, "Profile link copied!");
-    if (act === "avatar") {
-      const avatar = findAvatarImg();
-      if (!avatar) return toast("Avatar not found yet — scroll up");
-      downloadUrl(hdUpgrade(pickBestSrc(avatar)), `gramiqo-pfp-${username}-${Date.now()}.jpg`);
-    }
-    if (act === "stats") copyProfileStats(username, profileUrl);
-    if (act === "edit") location.href = "https://www.instagram.com/accounts/edit/";
-  });
-  header.after(bar);
-}
-
-// Powerful one-tap media kit: name + stats + bio + link, copied as text.
-function copyProfileStats(username, profileUrl) {
-  try {
-    const header = document.querySelector("header");
-    const text = (header?.innerText || "").replace(/\n{3,}/g, "\n\n").trim();
-    const lines = text.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 14);
-    const out = [`@${username}`, profileUrl, "", ...lines].join("\n").slice(0, 2000);
-    copyText(out, "Profile stats copied!");
-  } catch {
-    copyText(profileUrl, "Profile link copied!");
-  }
-}
-
-/* ---------------- profile edit form: native power, zero boxes ----------------
-   The old helper box is gone (user asked to remove it). Power now lives
-   INSIDE Instagram's own form: subtle inline counters under bio/username
-   that look native and never shift layout. */
-
-function enhanceEditPage() {
-  // Kill any leftover box from older versions, then go native.
-  document.querySelector("#inta-edit-helper")?.remove();
-  document.documentElement.classList.remove("inta-editing");
-  if (!settings.profileTools) return;
-  if (!isProfileEditForm()) return;
-  addInlineCounters();
-}
-
-const GRAMI_LIMITS = [
-  { max: 150, find: () => findBioField() },
-  { max: 30, find: () => findUsernameField() },
-];
-
-function addInlineCounters() {
-  for (const { max, find } of GRAMI_LIMITS) {
-    let field = null;
+  function pickBestImgSrc(img) {
     try {
-      field = find();
-    } catch {}
-    if (!field || field.dataset.intaCounted) continue;
-    field.dataset.intaCounted = "1";
-    const note = document.createElement("div");
-    note.className = "inta-inline-count";
-    field.after(note);
-    const update = () => {
-      const len = (field.value || "").length;
-      note.textContent = `${len}/${max}`;
-      note.classList.toggle("inta-over", len > max);
-    };
-    field.addEventListener("input", update);
-    update();
-  }
-}
-
-function findBioField() {
-  return (
-    document.querySelector("textarea[aria-label*='bio' i], textarea[name*='bio' i]") ||
-    [...document.querySelectorAll("main textarea")].sort((a, b) => b.value.length - a.value.length)[0] ||
-    null
-  );
-}
-
-function findUsernameField() {
-  return (
-    document.querySelector("input[aria-label*='username' i], input[name*='username' i]") ||
-    [...document.querySelectorAll("main input[type='text']")].find((i) =>
-      /username/i.test(i.getAttribute("aria-label") || i.name || "")) ||
-    null
-  );
-}
-
-/* ---------------- LINKS IN BIO (mobile-only on desktop) ----------------
-   Instagram desktop shows "Editing your links is only available on mobile".
-   We bring that editor to desktop: read bio_links via current_user, then
-   add/update via update_bio_links and delete via remove_bio_links —
-   the same endpoints the mobile app uses (cookie auth, no app needed). */
-
-function enhanceLinksEditor() {
-  if (!settings.profileTools) return;
-  if (!isProfileEditForm()) return;
-  if (document.querySelector("#inta-links-btn")) return;
-  const anchor = findLinksNotice();
-  if (!anchor) return;
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.id = "inta-links-btn";
-  btn.innerHTML = ic("link") + "<span>Edit links on desktop</span>";
-  btn.title = "Add, edit or remove your bio links (mobile-only on Instagram web)";
-  btn.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    openLinksModal();
-  });
-  anchor.after(btn);
-}
-
-// Find the "only available on mobile" notice IG renders in the Links row.
-function findLinksNotice() {
-  try {
-    const main = document.querySelector("main");
-    if (!main) return null;
-    const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
-    let node = null;
-    while ((node = walker.nextNode())) {
-      const t = (node.nodeValue || "").toLowerCase();
-      if (t.includes("only available on mobile") && t.includes("link")) {
-        // Climb to a block-level row container (stop before main).
-        let el = node.parentElement;
-        let guard = 0;
-        while (el && el !== main && guard < 6) {
-          const tag = el.tagName;
-          if (/^(SECTION|DIV|LI|FORM)$/.test(tag) && el.getBoundingClientRect().width > 200) {
-            // Prefer the smallest such container holding the notice.
-            const inner = el.textContent || "";
-            if (inner.length < 600) break;
-          }
-          el = el.parentElement;
-          guard += 1;
-        }
-        return el && el !== main ? el : node.parentElement;
-      }
-    }
-  } catch {}
-  return null;
-}
-
-/* ----- Instagram bio-links API (web session, same as search.js auth) ----- */
-
-function igCsrf() {
-  const m = document.cookie.match(/csrftoken=([^;]+)/);
-  return m ? m[1] : "";
-}
-
-// ds_user_id cookie IS the logged-in account id — no API call needed.
-function igUidFromCookie() {
-  const m = document.cookie.match(/(?:^|;\s*)ds_user_id=(\d+)/);
-  return m ? m[1] : null;
-}
-
-// Username when the edit form has no value yet: profile URL, else
-// document title ("user • Instagram photos and videos").
-function usernameFromPage() {
-  try {
-    const m = location.pathname.match(/^\/([A-Za-z0-9._]{1,30})\/?$/);
-    if (m && !RESERVED.has(m[1].toLowerCase())) return m[1];
-    const t = (document.title || "").split("•")[0].trim().replace(/^@/, "");
-    if (/^[A-Za-z0-9._]{1,30}$/.test(t) && !RESERVED.has(t.toLowerCase())) return t;
-  } catch {}
-  return "";
-}
-
-function igApiHeaders(form) {
-  const h = {
-    "x-ig-app-id": IG_APP_ID,
-    "x-requested-with": "XMLHttpRequest",
-    "x-csrftoken": igCsrf(),
-  };
-  if (form) h["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8";
-  return h;
-}
-
-function igUuid() {
-  try {
-    if (crypto?.randomUUID) return crypto.randomUUID();
-  } catch {}
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
-  });
-}
-
-async function igReadJson(res) {
-  try {
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
-function igServerReason(res, data) {
-  const msg = data?.message || data?.error_message || "";
-  return `HTTP ${res.status}${msg ? " — " + String(msg).slice(0, 120) : ""}`;
-}
-
-// Read own bio links. The private current_user endpoint 400s from some
-// web sessions (that HTTP 400 in your console is Instagram refusing the
-// private read — NOT a login problem), so we fall back: public
-// profile-info endpoint, then cookie-uid manual mode (existing links are
-// kept, you can still add new ones). Returns { uid, links, via, partial }.
-async function igReadBioLinks() {
-  const problems = [];
-  for (const url of [
-    "https://www.instagram.com/api/v1/accounts/current_user/?edit=true",
-    "https://www.instagram.com/api/v1/accounts/current_user/",
-  ]) {
-    try {
-      const res = await fetch(url, { credentials: "include", headers: igApiHeaders(false) });
-      const data = await igReadJson(res);
-      const user = data?.user;
-      if (res.ok && user) {
-        return {
-          uid: user.pk ?? user.pk_id ?? user.id ?? null,
-          links: Array.isArray(user.bio_links) ? user.bio_links : [],
-          via: "account",
-          partial: false,
-        };
-      }
-      problems.push(igServerReason(res, data));
-    } catch (e) {
-      problems.push(String(e?.message || e));
-    }
-  }
-  // Fallback 1: public profile-info (same auth as our working search calls).
-  // Username from the edit form, else from the page URL, else page title.
-  const me =
-    findUsernameField()?.value?.trim() ||
-    usernameFromPage() ||
-    "";
-  if (me) {
-    try {
-      const res = await fetch(
-        "https://www.instagram.com/api/v1/users/web_profile_info/?username=" + encodeURIComponent(me),
-        { credentials: "include", headers: igApiHeaders(false) }
-      );
-      const data = await igReadJson(res);
-      const user = data?.data?.user;
-      if (res.ok && user) {
-        return {
-          uid: user.id ?? user.pk ?? null,
-          links: Array.isArray(user.bio_links) ? user.bio_links : [],
-          via: "profile",
-          partial: false,
-        };
-      }
-      problems.push(igServerReason(res, data));
-    } catch (e) {
-      problems.push(String(e?.message || e));
-    }
-  } else {
-    problems.push("no-username-found");
-  }
-  // Fallback 2 (NEW): uid straight from the ds_user_id cookie. Save calls
-  // only need uid — so even when Instagram blocks BOTH reads, the editor
-  // still opens in manual mode and adding links works. Existing links are
-  // never deleted unless you remove their rows (toRemove is empty here).
-  const cookieUid = igUidFromCookie();
-  if (cookieUid) {
-    return { uid: cookieUid, links: [], via: "manual", partial: true, problems };
-  }
-  throw new Error(problems.filter(Boolean).join(" | ") || "all-reads-failed");
-}
-
-async function igRemoveBioLinks(uid, uuid, linkIds) {
-  const body = new URLSearchParams({
-    _uid: String(uid),
-    _uuid: uuid,
-    link_ids: JSON.stringify(linkIds),
-    _csrftoken: igCsrf(),
-  });
-  const res = await fetch("https://www.instagram.com/api/v1/accounts/remove_bio_links/", {
-    method: "POST",
-    credentials: "include",
-    headers: igApiHeaders(true),
-    body,
-  });
-  const data = await igReadJson(res);
-  if (!res.ok || data?.status === "fail") throw new Error(igServerReason(res, data));
-  return data;
-}
-
-async function igUpdateBioLinks(uid, uuid, links) {
-  // Mirror the mobile client: updated_links is a JSON *string* of
-  // [{url, title, link_type}] inside the form payload.
-  const body = new URLSearchParams({
-    _uid: String(uid),
-    _uuid: uuid,
-    updated_links: JSON.stringify(links),
-    _csrftoken: igCsrf(),
-  });
-  const res = await fetch("https://www.instagram.com/api/v1/accounts/update_bio_links/", {
-    method: "POST",
-    credentials: "include",
-    headers: igApiHeaders(true),
-    body,
-  });
-  const data = await igReadJson(res);
-  if (!res.ok || data?.status === "fail") throw new Error(igServerReason(res, data));
-  return data;
-}
-
-function normalizeLinkUrl(raw) {
-  let u = String(raw || "").trim();
-  if (!u) return "";
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = "https://" + u;
-  try {
-    const parsed = new URL(u);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
-    return parsed.toString();
-  } catch {
-    return "";
-  }
-}
-
-/* ----- links modal ----- */
-
-function openLinksModal() {
-  closeLinksModal();
-  const wrap = document.createElement("div");
-  wrap.id = "inta-links-modal";
-  wrap.innerHTML = `
-    <div class="inta-links-backdrop" data-lclose="1"></div>
-    <div class="inta-links-card" role="dialog" aria-label="Edit bio links">
-      <div class="inta-links-head">
-        <span class="inta-links-title">${ic("link")}<span>Links in bio</span></span>
-        <button type="button" data-lact="close" aria-label="Close">${ic("x", 15)}</button>
-      </div>
-      <div class="inta-links-sub">Same editor the app has — works on desktop.</div>
-      <div class="inta-links-list"></div>
-      <button type="button" class="inta-links-add" data-lact="add">${ic("plus", 14)}<span>Add link</span></button>
-      <div class="inta-links-status" aria-live="polite"></div>
-      <div class="inta-links-foot">
-        <button type="button" data-lact="close">Cancel</button>
-        <button type="button" class="primary" data-lact="save">Save links</button>
-      </div>
-    </div>`;
-  document.documentElement.appendChild(wrap);
-
-  const list = wrap.querySelector(".inta-links-list");
-  const status = wrap.querySelector(".inta-links-status");
-  let uid = null;
-  const uuid = igUuid();
-  let existing = [];
-  let saving = false;
-
-  const setStatus = (msg, isErr) => {
-    status.textContent = msg || "";
-    status.classList.toggle("err", !!isErr);
-  };
-
-  const rowCount = () => list.querySelectorAll(".inta-link-row").length;
-
-  function addRow(link) {
-    if (rowCount() >= MAX_BIO_LINKS) {
-      setStatus(`Instagram allows up to ${MAX_BIO_LINKS} links.`, true);
-      return;
-    }
-    const row = document.createElement("div");
-    row.className = "inta-link-row";
-    if (link?.link_id != null) row.dataset.linkId = String(link.link_id);
-    row.innerHTML = `
-      <input type="text" class="inta-link-title" placeholder="Title (optional)" maxlength="60" />
-      <input type="text" class="inta-link-url" placeholder="https://example.com" inputmode="url" />
-      <button type="button" class="inta-link-del" title="Remove this link">${ic("trash", 15)}</button>`;
-    if (link?.title) row.querySelector(".inta-link-title").value = link.title;
-    if (link?.url) row.querySelector(".inta-link-url").value = link.url;
-    row.querySelector(".inta-link-del").addEventListener("click", () => {
-      row.remove();
-      setStatus("");
-    });
-    list.appendChild(row);
-  }
-
-  async function load() {
-    setStatus("Loading your links…");
-    try {
-      const data = await igReadBioLinks();
-      uid = data.uid;
-      existing = data.links;
-      if (!uid) throw new Error("not-logged-in");
-      if (data.partial) {
-        // Instagram blocked the preload but uid is known: manual mode.
-        // Existing links stay untouched (toRemove stays empty).
-        setStatus("Instagram blocked the preview read — add new links below; your current ones stay safe.");
-        addRow(null);
-        return;
-      }
-      if (!existing.length) {
-        setStatus(data.via === "profile" ? "No links found — add your first one below." : "No links yet — add your first one below.");
-        addRow(null);
-      } else {
-        setStatus("");
-        existing.forEach(addRow);
-      }
-    } catch (err) {
-      console.warn("[Gramiqo] links load failed", err);
-      setStatus("Couldn't load links (Instagram blocked the read). Reload the page and try again.", true);
-      if (rowCount() === 0) addRow(null);
-    }
-  }
-
-  async function save() {
-    if (saving) return;
-    // Gather + validate.
-    const desired = [];
-    let bad = false;
-    list.querySelectorAll(".inta-link-row").forEach((row) => {
-      const title = row.querySelector(".inta-link-title").value.trim().slice(0, 60);
-      const rawUrl = row.querySelector(".inta-link-url").value;
-      if (!rawUrl.trim() && !title) return; // skip blank rows
-      const url = normalizeLinkUrl(rawUrl);
-      if (!url) {
-        row.querySelector(".inta-link-url").classList.add("inta-bad");
-        bad = true;
-        return;
-      }
-      row.querySelector(".inta-link-url").classList.remove("inta-bad");
-      desired.push({ link_id: row.dataset.linkId || null, url, title });
-    });
-    if (bad) {
-      setStatus("Fix the highlighted URL first.", true);
-      return;
-    }
-    if (!uid) {
-      setStatus("Couldn't verify your account — reload Instagram and try again.", true);
-      return;
-    }
-    saving = true;
-    setStatus("Saving…");
-    try {
-      const existingIds = new Set(existing.map((l) => String(l.link_id)));
-      const desiredIds = new Set(desired.map((d) => d.link_id).filter(Boolean));
-      const toRemove = [...existingIds].filter((id) => !desiredIds.has(id));
-      // updated_links carries no link_id (mobile client matches by URL).
-      const toUpsert = desired.map((d) => ({
-        url: d.url,
-        title: d.title || "",
-        link_type: "external",
-      }));
-      if (toRemove.length) await igRemoveBioLinks(uid, uuid, toRemove);
-      if (toUpsert.length) await igUpdateBioLinks(uid, uuid, toUpsert);
-      // Verify against a fresh read. The read endpoints can 400 even
-      // right after a successful save — so a blocked verify must NOT
-      // report failure when the writes themselves succeeded.
-      try {
-        const fresh = await igReadBioLinks();
-        const freshLinks = Array.isArray(fresh?.links) ? fresh.links : [];
-        if (!fresh.partial) {
-          const freshUrls = new Set(
-            freshLinks.map((l) => String(l.url || "").replace(/\/$/, ""))
-          );
-          const wantUrls = new Set(desired.map((d) => d.url.replace(/\/$/, "")));
-          const missing = [...wantUrls].filter((u) => !freshUrls.has(u));
-          existing = freshLinks;
-          if (missing.length) {
-            setStatus(`Saved, but Instagram didn't return: ${missing.slice(0, 2).join(", ")} — check your profile.`, true);
-            return;
+      if (img.srcset) {
+        let best = "";
+        let bestW = -1;
+        for (const part of img.srcset.split(",")) {
+          const [u, desc] = part.trim().split(/\s+/);
+          if (!u || !u.startsWith("http")) continue;
+          const w = /^(\d+)w$/.test(desc || "") ? Number(RegExp.$1) : 0;
+          if (w >= bestW) {
+            bestW = w;
+            best = u;
           }
         }
-      } catch {
-        /* blocked verify — fall through to success since writes succeeded */
+        if (best) return best;
       }
-      // Writes succeeded (a blocked verify read falls through here too).
-      setStatus("");
-      toast("Links saved! Reload your profile to see them.");
-      closeLinksModal();
-    } catch (err) {
-      console.warn("[Gramiqo] links save failed", err);
-      setStatus(`Save failed: ${String(err?.message || err).slice(0, 160)}`, true);
-    } finally {
-      saving = false;
-    }
-  }
-
-  wrap.addEventListener("click", (e) => {
-    if (e.target.closest?.("[data-lclose]")) {
-      closeLinksModal();
-      return;
-    }
-    const btn = e.target.closest?.("[data-lact]");
-    if (!btn) return;
-    const act = btn.dataset.lact;
-    if (act === "close") closeLinksModal();
-    else if (act === "add") {
-      setStatus("");
-      addRow(null);
-      list.querySelector(".inta-link-row:last-child .inta-link-url")?.focus();
-    } else if (act === "save") save();
-  });
-  document.addEventListener("keydown", linksModalKey, true);
-
-  load();
-}
-
-function linksModalKey(e) {
-  if (e.key === "Escape") {
-    e.stopPropagation();
-    closeLinksModal();
-  }
-}
-
-function closeLinksModal() {
-  document.querySelector("#inta-links-modal")?.remove();
-  document.removeEventListener("keydown", linksModalKey, true);
-}
-
-/* Mobile top search bar (Explore/Home/Reels have no top bar on desktop).
-   Mobile always shows search on top — we add the same pill. Tapping it
-   opens Instagram's own search drawer; we never touch video src/quality. */
-function enhanceTopSearch() {
-  if (!settings.mobileMode && !settings.profileTools) return;
-  const p = pathName();
-  const allow = p === "/" || p.startsWith("/explore") || p.startsWith("/reels") || p.startsWith("/reel");
-  if (!allow) return;
-  const main = document.querySelector("main");
-  if (!main || document.querySelector("#inta-top-search")) return;
-  // Don't duplicate if IG already shows a top search input here.
-  const hasTopInput = [...main.querySelectorAll("input")].some((i) =>
-    /search/i.test(i.placeholder || i.getAttribute("aria-label") || ""));
-  if (hasTopInput) return;
-  const bar = document.createElement("div");
-  bar.id = "inta-top-search";
-  bar.innerHTML = `<button type="button" data-tact="open"><span class="inta-top-ic">${ic("search")}</span><span>Search</span></button><button type="button" data-tact="create" title="New post or reel (Instagram composer)">${ic("plus", 18)}</button>`;
-  bar.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-tact]");
-    if (!btn) return;
-    // ＋ opens Instagram's OWN composer (posts + reels upload work on
-    // desktop) — same sheet the mobile app opens, zero hacks.
-    if (btn.dataset.tact === "create") {
-      try {
-        if (typeof window.GramiqoOpenCreate === "function" && window.GramiqoOpenCreate() !== false) return;
-        if (typeof window.IntaOpenCreate === "function" && window.IntaOpenCreate() !== false) return;
-      } catch {}
-      toast("Tap ＋ Create in the left menu");
-      return;
-    }
-    // Open IG's OWN search drawer — never navigate to /search or
-    // /explore/search/ (those are dead ends on desktop).
-    try {
-      if (typeof window.GramiqoOpenSearch === "function") {
-        const ok = window.GramiqoOpenSearch("");
-        if (ok !== false) return;
-      }
-      if (typeof window.IntaOpenSearch === "function") {
-        const ok = window.IntaOpenSearch("");
-        if (ok !== false) return;
-      }
-      const nav = [...document.querySelectorAll('nav a, nav div[role="link"], nav div[role="button"]')]
-        .find((el) => (el.getAttribute("aria-label") || "").toLowerCase() === "search" && el.offsetParent !== null);
-      if (nav) {
-        nav.click();
-        return;
-      }
-      toast("Tap Search in the left menu");
     } catch {}
-  });
-  main.prepend(bar);
-}
+    return img.currentSrc || img.src || "";
+  }
 
-/* ---------------- reels / video pages ---------------- */
-
-function enhanceReelsPage() {
-  // ZERO footprint inside reel frames: no children, no positioning, no
-  // classes on holders (touching them broke layout/clicks). One floating
-  // ⋯ menu lives OUTSIDE the frame (viewport bottom-left), acting on the
-  // reel currently on screen. Articles keep their own inline menus.
-  try {
-    document.querySelectorAll(".inta-menu-wrap").forEach((w) => {
-      try {
-        const holder = w.parentElement;
-        const inArticle = holder && holder.closest && holder.closest("article");
-        if (!inArticle) w.remove(); // reels-holder menu from older builds
-      } catch {}
-    });
-    document.querySelectorAll(".inta-reel-dl").forEach((b) => {
-      try { b.remove(); } catch {}
-    });
-    document.querySelectorAll(".inta-lefty").forEach((el) => {
-      try { el.classList.remove("inta-lefty"); } catch {}
-    });
-  } catch {}
-  updateFloatingReelMenu();
-}
-
-function isReelRoute() {
-  try {
-    const p = pathName();
-    return p.startsWith("/reel") || p.startsWith("/reels");
-  } catch { return false; }
-}
-
-function currentReelVideo() {
-  try {
-    const el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
-    const v = el?.closest?.("video") || el?.querySelector?.("video") || findCenterVideo();
-    return v || null;
-  } catch { return null; }
-}
-
-// Reel shortcode near an element: navigate only when every /reel/ link in
-// scope agrees on ONE code — never the wrong reel from a mixed container.
-// (Lets the /reels feed resolve full-quality .mp4 even when the page URL
-// itself carries no shortcode.)
-function reelCodeNear(el) {
-  try {
-    let node = el?.closest?.("article") || el?.parentElement || null;
-    let guard = 0;
-    while (node && guard < 8) {
-      const codes = new Set();
-      for (const a of node.querySelectorAll?.('a[href^="/reel/"]') || []) {
-        const m = (a.getAttribute("href") || "").match(/^\/reel\/([A-Za-z0-9_-]+)/);
-        if (m) codes.add(m[1]);
-      }
-      if (codes.size === 1) return [...codes][0];
-      if (node.tagName === "ARTICLE" || node.tagName === "MAIN") break;
-      node = node.parentElement;
-      guard++;
+  function swallowGestures(el) {
+    for (const ev of ["pointerdown", "mousedown", "touchstart"]) {
+      el.addEventListener(ev, (e) => e.stopPropagation(), true);
     }
-  } catch {}
-  return "";
-}
-function reelHintFor(video) {
-  try {
-    const code = reelCodeNear(video) || shortcodeHint(location.href);
-    if (code) return "https://www.instagram.com/reel/" + code + "/";
-  } catch {}
-  return location.href;
-}
+  }
 
-function updateFloatingReelMenu() {
-  try {
-    let dock = document.getElementById("inta-reel-menu");
-    if (!isReelRoute() || !settings.downloadBtn) {
-      if (dock) dock.style.display = "none";
-      return;
-    }
-    bindMenuDismiss();
-    if (!dock || !dock.isConnected) {
-      const old = document.getElementById("inta-reel-menu");
-      if (old) { try { old.remove(); } catch {} }
-      dock = document.createElement("div");
-      dock.id = "inta-reel-menu";
-      try { dock.style.display = "none"; } catch {}
-      const btn = document.createElement("button");
-      btn.className = "inta-menu";
-      btn.type = "button";
-      btn.textContent = "•••";
-      btn.title = "Reel actions (Gramiqo)";
-      btn.setAttribute("aria-label", "Reel actions");
-      swallowToggle(btn);
-      const pop = document.createElement("div");
-      pop.className = "inta-menu-pop";
-      try { pop.classList.add("inta-reel-pop"); } catch {}
-      pop.setAttribute("role", "menu");
-      try { pop.style.display = "none"; } catch {}
-      btn.addEventListener("click", (e) => {
+  function createPill(targetEl, type) {
+    const pill = document.createElement("div");
+    pill.className = "gq-dl-pill";
+    swallowGestures(pill);
+
+    if (type === "video") {
+      const mp4Btn = document.createElement("button");
+      mp4Btn.type = "button";
+      mp4Btn.className = "gq-dl-btn gq-dl-mp4";
+      mp4Btn.title = "Download full-quality MP4 video";
+      mp4Btn.innerHTML = `${ic("download", 13)}<span class="gq-dl-lbl">MP4</span>`;
+      mp4Btn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const was = pop.classList.contains("open");
-        closeAllMenus(null);
-        try { document.querySelectorAll(".inta-menu-pop").forEach((p) => { p.style.display = "none"; }); } catch {}
-        if (!was) {
-          pop.classList.add("open");
-          try { pop.style.display = "block"; } catch {}
-        }
+        runDownload(targetEl, "mp4", mp4Btn);
       });
-      pop.appendChild(menuRow("download", "Download", async () => {
-        toast("Finding video…");
-        const v = currentReelVideo();
-        const hint = reelHintFor(v);
-        const fname = sanitizeDlName(`gramiqo-reel-${Date.now()}.mp4`);
-        try {
-          const dl = gramiqoDl();
-          if (dl) {
-            const bridged = await dl.tryLocalBridge(hint, fname);
-            if (bridged && bridged.saved) { toast("Saved via local yt-dlp bridge!"); return; }
-          }
-        } catch {}
-        const r = await resolveDownloadUrl(v, hint);
-        if (!r.url) {
-          if (r.protected) { protectedFallback(hint, fname); return; }
-          return toast("Video still loading — wait a second");
-        }
-        downloadUrl(r.url, fname);
-      }));
-      pop.appendChild(menuRow("copy", "Copy yt-dlp", () => {
-        try {
-          const dl = gramiqoDl();
-          if (dl) { dl.copyYtDlp(dl.ytdlpCommand(location.href, `gramiqo-${Date.now()}.mp4`), "yt-dlp command copied — paste in terminal!"); return; }
-        } catch {}
-        toast("yt-dlp helper not loaded — reload IG tab");
-      }));
-      pop.appendChild(menuRow("link", "Copy link", () => {
-        copyText(location.href, "Reel link copied!");
-      }));
-      dock.appendChild(btn);
-      dock.appendChild(pop);
-      document.documentElement.appendChild(dock);
+      pill.appendChild(mp4Btn);
+
+      if (settings.showMp3) {
+        const sep = document.createElement("span");
+        sep.className = "gq-dl-sep";
+        pill.appendChild(sep);
+
+        const mp3Btn = document.createElement("button");
+        mp3Btn.type = "button";
+        mp3Btn.className = "gq-dl-btn gq-dl-mp3";
+        mp3Btn.title = "Download full-quality 320kbps MP3 audio";
+        mp3Btn.innerHTML = `${ic("music", 13)}<span class="gq-dl-lbl">MP3</span>`;
+        mp3Btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          runDownload(targetEl, "mp3", mp3Btn);
+        });
+        pill.appendChild(mp3Btn);
+      }
+    } else {
+      const imgBtn = document.createElement("button");
+      imgBtn.type = "button";
+      imgBtn.className = "gq-dl-btn gq-dl-img";
+      imgBtn.title = "Download full-resolution photo";
+      imgBtn.innerHTML = `${ic("download", 13)}<span class="gq-dl-lbl">Save</span>`;
+      imgBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        runDownload(targetEl, "image", imgBtn);
+      });
+      pill.appendChild(imgBtn);
     }
-    dock.style.display = "block";
-  } catch {}
-}
 
-/* ---------------- fullscreen + PiP ---------------- */
-
-function fullscreenVisibleMedia() {
-  const m = getVisibleMedia();
-  if (!m) return toast("Scroll to a photo/reel first");
-  try {
-    if (m.el.requestFullscreen) m.el.requestFullscreen().catch(() => toast("Fullscreen blocked"));
-    else if (m.el.closest("article")?.requestFullscreen)
-      m.el.closest("article").requestFullscreen().catch(() => toast("Fullscreen blocked"));
-    else toast("Fullscreen not supported");
-  } catch {
-    toast("Fullscreen blocked");
+    ensureRoot().appendChild(pill);
+    return pill;
   }
-}
 
-function pipVisibleVideo() {
-  const v =
-    document
-      .elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)
-      ?.closest?.("video") || findCenterVideo();
-  if (!v) return toast("Scroll to a reel/video first");
-  try {
-    if (document.pictureInPictureElement) {
-      document.exitPictureInPicture().catch(() => {});
+  async function runDownload(mediaEl, mode, btn) {
+    const entry = activePills.get(mediaEl);
+    if (entry?.busy) return;
+    if (entry) entry.busy = true;
+
+    const dl = window.GramiqoDl;
+    if (!dl) {
+      toast("Reload Instagram tab to finish updating Gramiqo");
+      if (entry) entry.busy = false;
       return;
     }
-    if (v.requestPictureInPicture) v.requestPictureInPicture().catch(() => toast("PiP blocked for this video"));
-    else toast("PiP not supported");
-  } catch {
-    toast("PiP blocked for this video");
-  }
-}
 
-/* ---------------- theme / wide ---------------- */
+    const origHtml = btn.innerHTML;
+    const setBtn = (state, label) => {
+      btn.classList.remove("is-loading", "is-done", "is-err");
+      if (state === "finding" || state === "saving") {
+        btn.classList.add("is-loading");
+        btn.innerHTML = `<span class="gq-spin"></span><span class="gq-dl-lbl">${label}</span>`;
+      } else if (state === "done") {
+        btn.classList.add("is-done");
+        btn.innerHTML = `${ic("check", 13)}<span class="gq-dl-lbl">${label}</span>`;
+      } else if (state === "error" || state === "fallback") {
+        btn.classList.add("is-err");
+        btn.innerHTML = `${ic("alert", 13)}<span class="gq-dl-lbl">${label}</span>`;
+      }
+    };
 
-function applyTheme() {
-  document.documentElement.classList.toggle("inta-dark", !!settings.darkMode);
-}
-
-function applyWideFeed() {
-  document.documentElement.classList.toggle("inta-wide", !!settings.wideFeed);
-}
-
-/* Mobile feel: UA spoof (background.js) does the heavy lifting so IG
-   itself serves the mobile-appropriate experience. We deliberately do NOT
-   force narrow widths here — constraining main/header broke profile grids
-   and settings sidebars (scrambled pages). This class is only a hook for
-   small safe touches + our own pills. */
-function applyMobileFrame() {
-  const on = !!settings.mobileMode;
-  document.documentElement.classList.toggle("inta-mobile", on);
-  try {
-    let meta = document.querySelector('meta[name="viewport"]');
-    if (on && !meta) {
-      meta = document.createElement("meta");
-      meta.name = "viewport";
-      meta.content = "width=device-width, initial-scale=1";
-      document.head.appendChild(meta);
+    const hintLink = findLinkHint(mediaEl);
+    let res;
+    try {
+      if (mode === "mp4") {
+        res = await dl.downloadMp4(mediaEl, hintLink, setBtn);
+      } else if (mode === "mp3") {
+        res = await dl.downloadMp3(mediaEl, hintLink, setBtn);
+      } else {
+        const code = dl.shortcodeFromUrl(hintLink) || "";
+        res = await dl.downloadImage(pickBestImgSrc(mediaEl), code, setBtn);
+      }
+    } catch {
+      res = { ok: false };
+      setBtn("error", "Failed");
     }
-  } catch {}
-}
 
-/* ---------------- zoom lens ---------------- */
+    if (res?.ok) {
+      toast(
+        mode === "mp3"
+          ? "Saved 320kbps MP3"
+          : mode === "mp4"
+          ? (res.resolution >= 1080 ? "Saved 1080p MP4" : "Saved full-quality MP4")
+          : "Saved full-res photo"
+      );
+    } else if (res?.protected) {
+      toast("Protected stream — opened Gramiqo Web Saver");
+    }
 
-function createZoomLens() {
-  if (lens) return;
-  lens = document.createElement("div");
-  lens.id = "inta-lens";
-  lens.style.display = "none";
-  document.documentElement.appendChild(lens);
-  if (lensBound) return;
-  lensBound = true;
-
-  let raf = 0;
-  let lastEvt = null;
-  document.addEventListener(
-    "mousemove",
-    (e) => {
-      lastEvt = e;
-      if (raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        try {
-          if (!settings.zoomHover || !lens) {
-            if (lens) lens.style.display = "none";
-            return;
-          }
-          const t = lastEvt?.target;
-          if (
-            t?.tagName === "IMG" &&
-            t.naturalWidth > 200 &&
-            t.closest?.("article, main") &&
-            t.src
-          ) {
-            lens.style.display = "block";
-            lens.style.backgroundImage = `url("${pickBestSrc(t)}")`;
-            lens.style.left = lastEvt.pageX + 20 + "px";
-            lens.style.top = lastEvt.pageY + 20 + "px";
-          } else {
-            lens.style.display = "none";
-          }
-        } catch {
-          /* never break page */
-        }
-      });
-    },
-    { passive: true }
-  );
-  document.addEventListener("scroll", () => {
-    if (lens) lens.style.display = "none";
-  }, { passive: true, capture: true });
-}
-
-/* ---------------- shortcuts ---------------- */
-
-function bindShortcuts() {
-  document.addEventListener("keydown", (e) => {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-    const t = e.target;
-    if (t?.matches?.("input, textarea, select, [contenteditable], [role='textbox']")) return;
-    const key = (e.key || "").toLowerCase();
-    if (key === "d") downloadVisibleMedia();
-    else if (key === "c") copyVisibleCaption();
-    else if (key === "f") fullscreenVisibleMedia();
-    else if (key === "p") pipVisibleVideo();
-  });
-}
-
-/* ---------------- toast ---------------- */
-
-let toastTimer = null;
-function toast(msg) {
-  try {
-    let el = document.getElementById("inta-toast");
-    if (!el) {
-      el = document.createElement("div");
-      el.id = "inta-toast";
-      // Inline critical look: visible even if content.css ever fails.
+    setTimeout(() => {
       try {
-        el.style.cssText = "position:fixed;left:50%;bottom:30px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 18px;border-radius:20px;font-size:14px;z-index:1000000;max-width:90vw;text-align:center;font-family:sans-serif;";
+        btn.classList.remove("is-loading", "is-done", "is-err");
+        btn.innerHTML = origHtml;
       } catch {}
-      document.documentElement.appendChild(el);
-    }
-    el.textContent = String(msg);
-    el.classList.add("show");
-    try { el.style.opacity = "1"; } catch {}
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      try { el.classList.remove("show"); el.style.opacity = "0"; } catch {}
+      if (entry) entry.busy = false;
     }, 2200);
-  } catch {}
-}
+  }
+
+  function syncMediaPills() {
+    if (!settings.downloadBtn) {
+      if (activePills.size) rebuildAllPills();
+      return;
+    }
+
+    ensureRoot();
+    const targets = collectTargets();
+    const alive = new Set();
+    const isStory = /\/stories\//.test(location.pathname);
+
+    for (const { el, type, rect } of targets) {
+      // Target already passed getClippedRect() (genuinely visible on screen).
+      // Anchor cleanly inside its visible top-right corner.
+      const padTop = isStory ? 62 : 12;
+      const padRight = 12;
+      const top = Math.max(12, Math.min(window.innerHeight - 52, rect.top + padTop));
+
+      alive.add(el);
+      let entry = activePills.get(el);
+      if (!entry || !entry.el.isConnected || entry.type !== type) {
+        if (entry) try { entry.el.remove(); } catch {}
+        const pill = createPill(el, type);
+        entry = { el: pill, type, busy: false };
+        activePills.set(el, entry);
+      }
+
+      const pillW = entry.el.offsetWidth || (type === "video" && settings.showMp3 ? 132 : 76);
+      const left = Math.max(rect.left + 10, rect.right - padRight - pillW);
+
+      entry.el.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+      entry.el.classList.add("is-visible");
+    }
+
+    for (const [el, entry] of activePills) {
+      if (!alive.has(el) && !entry.busy) {
+        try { entry.el.remove(); } catch {}
+        activePills.delete(el);
+      }
+    }
+  }
+
+  /* ---------------- Minimal toast ---------------- */
+
+  let toastTimer = null;
+  function toast(msg) {
+    try {
+      let el = document.getElementById("gq-toast");
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "gq-toast";
+        document.documentElement.appendChild(el);
+      }
+      el.textContent = String(msg);
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+    } catch {}
+  }
+
+  window.GramiqoToast = toast;
 })();

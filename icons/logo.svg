@@ -1,16 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0082FB"/>
-      <stop offset="0.5" stop-color="#786EFD"/>
-      <stop offset="1" stop-color="#E940DF"/>
+    <linearGradient id="gq-bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1C1B19"/>
+      <stop offset="1" stop-color="#0D0D0C"/>
+    </linearGradient>
+    <linearGradient id="gq-ring" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.03"/>
     </linearGradient>
   </defs>
-  <rect width="128" height="128" rx="30" fill="url(#g)"/>
-  <circle cx="64" cy="14" r="8" fill="#ffffff"/>
-  <rect x="60" y="18" width="8" height="20" rx="4" fill="#ffffff"/>
-  <rect x="27" y="35" width="74" height="61" rx="29" fill="#ffffff"/>
-  <circle cx="49" cy="61" r="9" fill="#2B1A5E"/>
-  <circle cx="79" cy="61" r="9" fill="#2B1A5E"/>
-  <path d="M50 78Q64 90 78 78" fill="none" stroke="#2B1A5E" stroke-width="9" stroke-linecap="round"/>
+  <!-- Architectural obsidian squircle -->
+  <rect width="128" height="128" rx="30" fill="url(#gq-bg)"/>
+  <rect x="1.5" y="1.5" width="125" height="125" rx="28.5" stroke="url(#gq-ring)" stroke-width="3"/>
+  <!-- Minimal geometric "G" viewfinder frame -->
+  <path
+    d="M84 36.5C78.2 31.8 70.9 29 63 29C44.2 29 29 44.2 29 63C29 81.8 44.2 97 63 97C81.8 97 97 81.8 97 63V61H65"
+    stroke="#F7F6F2"
+    stroke-width="13"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Signal Vermilion precision capture dot -->
+  <circle cx="94" cy="36" r="10.5" fill="#FF4D1C"/>
 </svg>

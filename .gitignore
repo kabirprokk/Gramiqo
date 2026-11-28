@@ -1,3 +1,8 @@
 .DS_Store
 Thumbs.db
 *.log
+node_modules/
+website/node_modules/
+website/dist/
+.vercel/
+__pycache__/

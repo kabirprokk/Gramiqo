@@ -1,9 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Gramiqo",
-  "version": "1.1.9",
-  "version_name": "OLIN 1.1.i",
-  "description": "Bring mobile Instagram features to PC web: Meta AI search, mobile-mode, story saver, reels toolkit, bulk download, profile insights, bio-links editor, HD pics & more. [OLIN 1.1.i]",
+  "version": "2.0.5",
+  "description": "One-click forced-1080p MP4 & 320kbps MP3 downloads right on Instagram videos, plus mobile-style video search on desktop.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -16,7 +15,7 @@
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     },
-      "default_title": "Gramiqo"
+    "default_title": "Gramiqo"
   },
   "background": {
     "service_worker": "background.js"
@@ -24,11 +23,34 @@
   "content_scripts": [
     {
       "matches": ["*://*.instagram.com/*"],
-      "js": ["icons.js", "download-core.js", "content.js", "search.js", "power.js"],
-      "css": ["content.css", "search.css", "power.css"],
+      "js": ["page-tap.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["*://*.instagram.com/*"],
+      "js": [
+        "icons.js",
+        "vendor/lame.min.js",
+        "vendor/mp4-muxer.min.js",
+        "download-core.js",
+        "content.js",
+        "search.js"
+      ],
+      "css": ["content.css", "search.css"],
       "run_at": "document_idle"
     }
   ],
-  "permissions": ["storage", "downloads", "declarativeNetRequest", "declarativeNetRequestWithHostAccess", "tabs", "activeTab", "scripting", "webRequest"],
-  "host_permissions": ["*://*.instagram.com/*", "*://*.cdninstagram.com/*", "*://*.fbcdn.net/*"]
+  "permissions": [
+    "storage",
+    "downloads",
+    "tabs",
+    "activeTab",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "*://*.instagram.com/*",
+    "*://*.cdninstagram.com/*",
+    "*://*.fbcdn.net/*"
+  ]
 }
