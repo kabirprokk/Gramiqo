@@ -30,22 +30,26 @@
     }
   }
 
-  // Parse Instagram DASH manifest, forcing true 1080p+ H.264 (avc1) first
-  // for universal playback compatibility, plus highest-bitrate AAC audio.
+  // Parse Instagram DASH manifest, picking true OG 1080p+ highest-bitrate video
+  // (preferring H.264 avc1 on ties for universal playback) + highest-bitrate AAC audio.
   function parseDashManifest(xml) {
     let dashVideoUrl = "";
     let dashVideoWidth = 0;
+    let dashVideoBw = 0;
     let bestVScore = -1;
     let dashAudioUrl = "";
     let bestAbw = -1;
     try {
       const src = String(xml || "")
+        .replace(/\\"/g, '"')
+        .replace(/&quot;|&#34;/gi, '"')
         .replace(/\\u003c/gi, "<")
         .replace(/\\u003e/gi, ">")
         .replace(/\\\//g, "/")
         .replace(/\\u0026/gi, "&")
+        .replace(/&#x26;/gi, "&")
         .replace(/&amp;/g, "&");
-      for (const rep of src.matchAll(/<Representation([^>]+)>[\s\S]{0,1800}?<BaseURL>([^<]+)<\/BaseURL>/gi)) {
+      for (const rep of src.matchAll(/<Representation([^>]+)>[\s\S]{0,2200}?<BaseURL>([^<]+)<\/BaseURL>/gi)) {
         const attrs = rep[1] || "";
         const url = cleanUrl(rep[2]);
         if (!url) continue;
@@ -67,19 +71,19 @@
             dashAudioUrl = url;
           }
         } else if (shortSide > 0 || /mimeType="video|video\/mp4/i.test(attrs)) {
-          // Resolution dominates; at equal resolution prefer H.264 (avc1) > HEVC > VP9/AV1, then highest bitrate
           const effRes = Math.max(shortSide, qLabel);
-          const codecPref = codecs.includes("avc1") ? 30000000 : codecs.includes("hev1") || codecs.includes("hvc1") ? 10000000 : 0;
-          const score = effRes * 100000000 + codecPref + bw;
+          const codecTie = codecs.includes("avc1") ? 400000 : codecs.includes("hev1") || codecs.includes("hvc1") ? 200000 : 0;
+          const score = effRes * 1000000000 + bw + codecTie;
           if (score > bestVScore) {
             bestVScore = score;
             dashVideoUrl = url;
             dashVideoWidth = effRes;
+            dashVideoBw = bw;
           }
         }
       }
     } catch {}
-    return { dashVideoUrl, dashVideoWidth, dashAudioUrl };
+    return { dashVideoUrl, dashVideoWidth, dashVideoBw, dashAudioUrl };
   }
 
   function bestFromVideoVersions(vv) {
@@ -115,7 +119,12 @@
 
     const existing = (code && byCode.get(code)) || (pk && byPk.get(pk)) || {};
     const useNewProg = videoUrl && (entry.width || 0) >= (existing.width || 0);
-    const useNewDash = dashVideoUrl && (entry.dashVideoWidth || 0) >= (existing.dashVideoWidth || 0);
+    const useNewDash =
+      dashVideoUrl &&
+      (!existing.dashVideoUrl ||
+        (entry.dashVideoWidth || 0) > (existing.dashVideoWidth || 0) ||
+        ((entry.dashVideoWidth || 0) === (existing.dashVideoWidth || 0) &&
+          (entry.dashVideoBw || 0) >= (existing.dashVideoBw || 0)));
 
     const merged = {
       code: code || existing.code || "",
@@ -124,6 +133,7 @@
       width: Math.max(entry.width || 0, existing.width || 0),
       dashVideoUrl: useNewDash ? dashVideoUrl : (existing.dashVideoUrl || dashVideoUrl),
       dashVideoWidth: Math.max(entry.dashVideoWidth || 0, existing.dashVideoWidth || 0),
+      dashVideoBw: useNewDash ? (entry.dashVideoBw || 0) : (existing.dashVideoBw || 0),
       dashAudioUrl: dashAudioUrl || existing.dashAudioUrl || "",
       at: Date.now(),
     };
@@ -172,7 +182,7 @@
           const pk = cur.pk || cur.id || cur.media_id || "";
           const best = bestFromVideoVersions(vv);
           const videoUrl = best.url || cleanUrl(vu);
-          const dash = dm ? parseDashManifest(dm) : { dashVideoUrl: "", dashVideoWidth: 0, dashAudioUrl: "" };
+          const dash = dm ? parseDashManifest(dm) : { dashVideoUrl: "", dashVideoWidth: 0, dashVideoBw: 0, dashAudioUrl: "" };
           if (videoUrl || dash.dashVideoUrl || dash.dashAudioUrl) {
             const item = {
               code: String(code || ""),
@@ -181,6 +191,7 @@
               width: best.width || (videoUrl ? 720 : 0),
               dashVideoUrl: dash.dashVideoUrl,
               dashVideoWidth: dash.dashVideoWidth,
+              dashVideoBw: dash.dashVideoBw || 0,
               dashAudioUrl: dash.dashAudioUrl,
             };
             recordMedia(item);

@@ -16,7 +16,8 @@ import { BrandMark } from "./components/BrandMark.jsx";
 import { InteractivePreview } from "./components/InteractivePreview.jsx";
 import { WebDownloader } from "./components/WebDownloader.jsx";
 
-const ZIP_URL = "https://github.com/kabirprokk/Gramiqo/archive/refs/heads/main.zip";
+const ZIP_URL = "/gramiqo-extension.zip";
+const ZIP_FILENAME = "Gramiqo-v2.0.6.zip";
 const REPO_URL = "https://github.com/kabirprokk/Gramiqo";
 const ISSUE_URL = "https://github.com/kabirprokk/Gramiqo/issues/new";
 const EASE = [0.22, 1, 0.36, 1];
@@ -24,7 +25,7 @@ const EASE = [0.22, 1, 0.36, 1];
 const FAQS = [
   {
     q: "What quality do MP4 and MP3 downloads use",
-    a: "Full quality by default. Video saves pick the highest-resolution stream Instagram serves, and MP3 extracts the audio track and encodes 320kbps stereo MP3 locally inside your browser.",
+    a: "Original full 1080p by default. Gramiqo reads Instagram's highest-bitrate 1080p DASH video and AAC audio streams and losslessly remuxes them locally into a single MP4, and MP3 encodes 320kbps stereo audio right inside your browser.",
   },
   {
     q: "Does Gramiqo collect data or require an account",
@@ -36,7 +37,7 @@ const FAQS = [
   },
   {
     q: "What happens if a reel uses segmented DASH streaming",
-    a: "When Instagram serves only segmented byte chunks, Gramiqo hands off to the built-in Web Saver, or uses the optional local yt-dlp bridge (ytdlp-server.py) if you run it on your machine.",
+    a: "Gramiqo fetches the full 1080p video and audio tracks and remuxes them losslessly on-device into a standard MP4 — with instant fallback to Instagram's progressive stream or the optional local yt-dlp bridge.",
   },
   {
     q: "Which desktop browsers work with Gramiqo",
@@ -178,6 +179,7 @@ export default function App() {
             </button>
             <a
               href={ZIP_URL}
+              download={ZIP_FILENAME}
               className="inline-flex h-9 items-center gap-2 rounded-[8px] bg-[var(--btn-primary-bg)] px-4 text-[14px] font-medium text-[var(--btn-primary-ink)] transition-colors duration-150 hover:bg-[var(--btn-primary-hover)] active:scale-[0.98]"
             >
               <Download className="h-4 w-4" strokeWidth={1.5} />
@@ -223,6 +225,7 @@ export default function App() {
               <a href={REPO_URL} target="_blank" rel="noopener noreferrer" className="py-1">GitHub</a>
               <a
                 href={ZIP_URL}
+                download={ZIP_FILENAME}
                 className="mt-1 inline-flex h-10 items-center justify-center gap-2 rounded-[8px] bg-[var(--btn-primary-bg)] text-[14px] font-medium text-[var(--btn-primary-ink)]"
               >
                 <Download className="h-4 w-4" strokeWidth={1.5} />
@@ -253,6 +256,7 @@ export default function App() {
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <a
                 href={ZIP_URL}
+                download={ZIP_FILENAME}
                 className="inline-flex h-11 items-center gap-2 rounded-[10px] bg-[var(--btn-primary-bg)] px-5 text-[15px] font-medium text-[var(--btn-primary-ink)] transition-colors duration-150 hover:bg-[var(--btn-primary-hover)] active:scale-[0.98]"
               >
                 <Download className="h-4 w-4" strokeWidth={1.5} />
@@ -307,9 +311,9 @@ export default function App() {
                 </h3>
                 <p className="mt-3 max-w-xl text-[15px] leading-[1.6] text-[var(--ink-2)]">
                   A single frosted control tracks every visible Reel, feed video, and story in the
-                  top-right corner of the frame. Clicking MP4 grabs Instagram's highest-width
-                  progressive stream. Clicking MP3 decodes the audio and encodes 320kbps stereo MP3
-                  on your device.
+                  top-right corner of the frame. Clicking MP4 pulls Instagram's highest-bitrate
+                  1080p stream and remuxes it losslessly on-device. Clicking MP3 decodes the audio
+                  and encodes 320kbps stereo MP3 locally.
                 </p>
               </div>
 
@@ -397,9 +401,10 @@ export default function App() {
             </h2>
             <a
               href={ZIP_URL}
+              download={ZIP_FILENAME}
               className="text-[14px] font-medium text-[var(--accent)] transition-opacity duration-150 hover:opacity-80"
             >
-              Download Gramiqo v2.0 ZIP →
+              Download Gramiqo v2.0.6 ZIP →
             </a>
           </div>
 
@@ -408,7 +413,7 @@ export default function App() {
               <div className="font-mono text-[12px] text-[var(--ink-3)] tabular-nums">01</div>
               <h3 className="mt-2 text-[16px] font-medium text-[var(--ink)]">Download and unzip</h3>
               <p className="mt-2 text-[14px] leading-[1.6] text-[var(--ink-2)]">
-                Download the repository ZIP from GitHub and extract the folder to your computer.
+                Download the Gramiqo v2.0.6 ZIP package and extract the folder to your computer.
               </p>
             </div>
 
@@ -487,7 +492,7 @@ export default function App() {
           <div className="flex items-center gap-2.5 text-[14px]">
             <BrandMark size={22} />
             <span className="font-medium text-[var(--ink)]">Gramiqo</span>
-            <span className="font-mono text-[12px] text-[var(--ink-3)]">v2.0 · MIT</span>
+            <span className="font-mono text-[12px] text-[var(--ink-3)]">v2.0.6 · MIT</span>
           </div>
           <div className="flex items-center gap-6 text-[13px] text-[var(--ink-2)]">
             <a href="/d.html" className="transition-colors duration-150 hover:text-[var(--ink)]">

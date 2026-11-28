@@ -1,19 +1,20 @@
-// Gramiqo v2.0.1 — background.js
+// Gramiqo v2.0.6 — background.js
 // MV3 service worker:
-//  - Smart per-tab webRequest capture: decodes Instagram `efg` tag & strips
-//    `bytestart`/`byteend` so full video & audio tracks are ALWAYS captured
-//  - Verified chrome.downloads.download (checks real download state so 403/interrupted
-//    failures are reported immediately instead of silently failing)
-//  - CORS-free byte buffer relay for on-device 320kbps MP3 encoding & Blob fallback
+//  - Smart per-tab webRequest capture: decodes Instagram `efg` tag, reads exact
+//    total file size from `Content-Range` / `Content-Length`, and strips
+//    `bytestart`/`byteend` so the HIGHEST-QUALITY 1080p stream ALWAYS wins
+//    (never downgraded to a small 360p/480p ABR startup chunk!)
+//  - Verified chrome.downloads.download (monitors real download completion)
+//  - CORS-free byte buffer relay for 1080p muxing, 320kbps MP3, & Blob fallback
 
 const MEDIA_TTL_MS = 180 * 1000;
-const mediaByTab = new Map(); // tabId -> [{ url, at, rank, kind: 'progressive'|'video'|'audio', tag }]
+const mediaByTab = new Map(); // tabId -> [{ url, at, rank, res, bytes, kind, tag }]
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return false;
 
   if (msg.type === "GRAMI_PING") {
-    sendResponse({ ok: true, ver: "2.0.1" });
+    sendResponse({ ok: true, ver: "2.0.6" });
     return false;
   }
 
@@ -27,19 +28,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       let bestVideo = null;
       let bestAudio = null;
 
+      const better = (cur, next) => {
+        if (!cur) return true;
+        if (next.res !== cur.res) return next.res > cur.res;
+        if (next.bytes !== cur.bytes) return next.bytes > cur.bytes;
+        if (next.rank !== cur.rank) return next.rank > cur.rank;
+        return next.at >= cur.at;
+      };
+
       for (const it of arr) {
         if (it.kind === "progressive") {
-          if (!bestProgressive || it.rank > bestProgressive.rank || (it.rank === bestProgressive.rank && it.at >= bestProgressive.at)) {
-            bestProgressive = it;
-          }
+          if (better(bestProgressive, it)) bestProgressive = it;
         } else if (it.kind === "audio") {
-          if (!bestAudio || it.rank > bestAudio.rank || (it.rank === bestAudio.rank && it.at >= bestAudio.at)) {
-            bestAudio = it;
-          }
+          if (better(bestAudio, it)) bestAudio = it;
         } else if (it.kind === "video") {
-          if (!bestVideo || it.rank > bestVideo.rank || (it.rank === bestVideo.rank && it.at >= bestVideo.at)) {
-            bestVideo = it;
-          }
+          if (better(bestVideo, it)) bestVideo = it;
         }
       }
 
@@ -53,8 +56,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         url: chosen?.url || "",
         kind: chosen?.kind || "",
         progressiveUrl: bestProgressive?.url || "",
+        progressiveWidth: bestProgressive?.res || 0,
         videoUrl: bestProgressive?.url || bestVideo?.url || "",
         dashVideoUrl: bestVideo?.url || "",
+        dashVideoWidth: bestVideo?.res || 0,
+        dashVideoBytes: bestVideo?.bytes || 0,
         audioUrl: bestAudio?.url || "",
       });
     } catch {
@@ -82,7 +88,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
-/* ---------------- Verified download (catches silent 403/interrupted) ---------------- */
+/* ---------------- Verified download ---------------- */
 
 function verifiedDownload(rawUrl, rawFilename) {
   return new Promise((resolve) => {
@@ -114,15 +120,12 @@ function verifiedDownload(rawUrl, rawFilename) {
           if (delta.state?.current === "complete") {
             finish({ ok: true, id: downloadId });
           } else if (delta.state?.current === "interrupted") {
-            const err = delta.error?.current || "interrupted";
-            finish({ ok: false, error: err });
+            finish({ ok: false, error: delta.error?.current || "interrupted" });
           }
         };
 
         chrome.downloads.onChanged.addListener(onChanged);
 
-        // If still actively downloading after 3.5s (large HD file), check status:
-        // if in_progress with bytes received, report ok; if interrupted, fail.
         const timer = setTimeout(() => {
           chrome.downloads.search({ id: downloadId }, (items) => {
             const item = items && items[0];
@@ -175,7 +178,7 @@ async function fetchBufferAsBase64(rawUrl) {
   const url = String(rawUrl || "");
   if (!/^https?:\/\//i.test(url)) return { ok: false, error: "bad-url" };
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 45000);
+  const timer = setTimeout(() => ctrl.abort(), 50000);
   try {
     const res = await fetch(url, {
       credentials: "omit",
@@ -186,7 +189,7 @@ async function fetchBufferAsBase64(rawUrl) {
     const ct = res.headers.get("content-type") || "";
     const buf = await res.arrayBuffer();
     if (!buf || buf.byteLength < 1024) return { ok: false, error: "empty" };
-    if (buf.byteLength > 85 * 1024 * 1024) return { ok: false, error: "too-large" };
+    if (buf.byteLength > 100 * 1024 * 1024) return { ok: false, error: "too-large" };
     return {
       ok: true,
       base64: arrayBufferToBase64(buf),
@@ -210,15 +213,14 @@ function arrayBufferToBase64(buffer) {
   return btoa(parts.join(""));
 }
 
-/* ---------------- Smart webRequest capture (efg + full-file URL rebuild) ---------------- */
+/* ---------------- Smart webRequest capture (real resolution + exact byte size) ---------------- */
 
 function parseEfg(urlObj) {
   try {
     const raw = urlObj.searchParams.get("efg");
     if (!raw) return null;
     const norm = raw.replace(/-/g, "+").replace(/_/g, "/");
-    const json = atob(norm);
-    return JSON.parse(json);
+    return JSON.parse(atob(norm));
   } catch {
     return null;
   }
@@ -228,7 +230,6 @@ function normalizeFullMediaUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || ""));
     const hadRange = u.searchParams.has("bytestart") || u.searchParams.has("byteend");
-    // Strip DASH byte-range slice params: Instagram CDN serves the complete file!
     u.searchParams.delete("bytestart");
     u.searchParams.delete("byteend");
     u.hash = "";
@@ -255,7 +256,6 @@ function classifyCaptured(fullUrl, hadRange, efg, contentType) {
   const s = fullUrl.toLowerCase();
   const tag = String(efg?.vencode_tag || "").toLowerCase();
 
-  // Audio detection
   if (
     ct.startsWith("audio/") ||
     tag.includes("audio") ||
@@ -265,26 +265,31 @@ function classifyCaptured(fullUrl, hadRange, efg, contentType) {
     s.includes("mime=audio")
   ) {
     const bwBonus = tag.includes("vbr3") ? 30 : tag.includes("vbr2") ? 20 : 10;
-    return { kind: "audio", rank: 100 + bwBonus, tag };
+    return { kind: "audio", res: 0, rank: 100 + bwBonus, tag };
   }
 
-  // Progressive (muxed video + audio in one file!)
   const isDash = tag.includes("dash") || hadRange || s.includes("/dash/") || s.includes("video_dash");
-  const isProgressive =
-    tag.includes("progressive") ||
-    (!isDash && /\.(mp4|mov|m4v)(\?|#|$)/.test(s));
+  const isProgressive = tag.includes("progressive") || (!isDash && /\.(mp4|mov|m4v)(\?|#|$)/.test(s));
 
-  // Extract resolution hint from vencode_tag (e.g., 1080p, 720p, baseline_1_v1)
-  let resScore = 50;
+  // Extract REAL resolution from vencode_tag only (0 when unknown — never fabricate 1080!)
+  let res = 0;
   const pMatch = tag.match(/(\d{3,4})p/);
-  if (pMatch) resScore = Number(pMatch[1]);
-  else if (tag.includes("hd") || tag.includes("high")) resScore = 1080;
-  else if (tag.includes("baseline_1") || tag.includes("vp9") || tag.includes("av1")) resScore = 720;
+  if (pMatch) res = Number(pMatch[1]);
+  else if (tag.includes("2160") || tag.includes("4k")) res = 2160;
+  else if (tag.includes("1440")) res = 1440;
+  else if (tag.includes("1080")) res = 1080;
+  else if (tag.includes("720")) res = 720;
+  else if (tag.includes("540")) res = 540;
+  else if (tag.includes("480")) res = 480;
+  else if (tag.includes("360")) res = 360;
+
+  // Prefer H.264 / high-quality codec rank as tie-breaker
+  const codecRank = tag.includes("h264") || tag.includes("avc") ? 50 : tag.includes("vp9") ? 30 : 10;
 
   if (isProgressive) {
-    return { kind: "progressive", rank: 1000 + resScore, tag };
+    return { kind: "progressive", res, rank: 1000 + codecRank, tag };
   }
-  return { kind: "video", rank: 200 + resScore, tag };
+  return { kind: "video", res, rank: 200 + codecRank, tag };
 }
 
 function pruneTab(tabId) {
@@ -295,29 +300,30 @@ function pruneTab(tabId) {
   if (fresh.length !== arr.length) mediaByTab.set(tabId, fresh);
 }
 
-function storeCaptured(tabId, rawUrl, contentType) {
+function storeCaptured(tabId, rawUrl, contentType, totalBytes = 0) {
   if (tabId == null || tabId < 0) return;
   const { fullUrl, hadRange, efg } = normalizeFullMediaUrl(rawUrl);
   if (!fullUrl) return;
-  const { kind, rank, tag } = classifyCaptured(fullUrl, hadRange, efg, contentType);
+  const { kind, res, rank, tag } = classifyCaptured(fullUrl, hadRange, efg, contentType);
 
   let arr = mediaByTab.get(tabId);
   if (!arr) {
     arr = [];
     mediaByTab.set(tabId, arr);
   }
-  // Deduplicate by fullUrl (update timestamp/rank)
-  const existingIdx = arr.findIndex((x) => x.url === fullUrl);
-  if (existingIdx >= 0) {
-    arr[existingIdx].at = Date.now();
-    if (rank > arr[existingIdx].rank) {
-      arr[existingIdx].rank = rank;
-      arr[existingIdx].kind = kind;
+  const idx = arr.findIndex((x) => x.url === fullUrl);
+  if (idx >= 0) {
+    arr[idx].at = Date.now();
+    if (res > arr[idx].res) arr[idx].res = res;
+    if (totalBytes > arr[idx].bytes) arr[idx].bytes = totalBytes;
+    if (rank > arr[idx].rank) {
+      arr[idx].rank = rank;
+      arr[idx].kind = kind;
     }
     return;
   }
-  arr.push({ url: fullUrl, at: Date.now(), rank, kind, tag });
-  while (arr.length > 30) arr.shift();
+  arr.push({ url: fullUrl, at: Date.now(), rank, res, bytes: totalBytes || 0, kind, tag });
+  while (arr.length > 36) arr.shift();
 }
 
 function onResponseStarted(details) {
@@ -325,7 +331,7 @@ function onResponseStarted(details) {
     const u = String(details?.url || "");
     if (details?.type !== "media" && !looksLikeMedia(u)) return;
     if (/\.(jpg|jpeg|png|webp|gif|avif|svg)(\?|#|$)/i.test(u)) return;
-    storeCaptured(details?.tabId, u, "");
+    storeCaptured(details?.tabId, u, "", 0);
   } catch {}
 }
 
@@ -335,15 +341,22 @@ function onHeadersReceived(details) {
     if (!/^https?:\/\//.test(u)) return;
     const hs = details?.responseHeaders || [];
     let ct = "";
+    let totalBytes = 0;
     for (const h of hs) {
-      if (String(h?.name || "").toLowerCase() === "content-type") {
-        ct = String(h?.value || "").toLowerCase();
-        break;
+      const name = String(h?.name || "").toLowerCase();
+      const val = String(h?.value || "");
+      if (name === "content-type") ct = val.toLowerCase();
+      else if (name === "content-range") {
+        // e.g. "bytes 0-262143/12485910" -> exact total stream size!
+        const m = val.match(/\/(\d+)\s*$/);
+        if (m) totalBytes = Number(m[1]) || 0;
+      } else if (name === "content-length" && !totalBytes) {
+        totalBytes = Number(val) || 0;
       }
     }
     if (!ct || ct.includes("mpegurl") || ct.includes("m3u8") || ct.includes("mpd")) return;
     if (!(ct.startsWith("video/") || ct.startsWith("audio/"))) return;
-    storeCaptured(details?.tabId, u, ct);
+    storeCaptured(details?.tabId, u, ct, totalBytes);
   } catch {}
 }
 

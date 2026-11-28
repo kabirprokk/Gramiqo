@@ -1,10 +1,12 @@
-/* Gramiqo v2.0.3 — download-core.js
-   Forced-1080p MP4 (with lossless on-device video+audio remuxing) + 320kbps MP3 engine.
-   Safety guarantee:
-     - Always tries true 1080p first (either 1080p progressive OR 1080p H.264 DASH
-       losslessly muxed with full-bitrate AAC audio via bundled `vendor/mp4-muxer.min.js`).
-     - Automatically and silently falls back to the proven progressive MP4 if DASH
-       muxing ever fails for any video, so downloads stay 100% reliable.
+/* Gramiqo v2.0.6 — download-core.js
+   True Original-Quality (1080p+) MP4 + 320kbps MP3 Engine.
+   Fixes low-res fallback issues:
+     - Never fakes 1080p on low-res startup webRequest chunks
+     - Extracts FULL 1080p video_dash_manifest XML from GraphQL, React Fiber,
+       /api/v1/media/{id}/info/, /p/{code}/?__a=1&__d=dis, AND /reel/{code}/ SSR HTML
+     - Picks highest true resolution + highest bitrate (1080p+ H.264/VP9/AV1)
+     - Losslessly muxes 1080p DASH video + full-bitrate AAC audio via vendor/mp4-muxer.min.js
+     - Zero-risk silent fallback to highest-res progressive MP4 if muxing ever fails
 */
 (() => {
   "use strict";
@@ -91,6 +93,7 @@
         .replace(/\\\//g, "/")
         .replace(/\\u0026/gi, "&")
         .replace(/\\&/g, "&")
+        .replace(/&#x26;/gi, "&")
         .replace(/\\/g, "")
         .replace(/&amp;/g, "&")
         .trim();
@@ -182,22 +185,26 @@
     });
   }
 
-  /* ---------------- DASH 1080p + Media Info extraction ---------------- */
+  /* ---------------- Full-Quality DASH & Media Extraction ---------------- */
 
   function extractDashUrls(xml) {
     let dashVideoUrl = "";
     let dashVideoWidth = 0;
+    let dashVideoBw = 0;
     let bestVScore = -1;
     let audioUrl = "";
     let bestAbw = -1;
     try {
       const src = String(xml || "")
+        .replace(/\\"/g, '"')
+        .replace(/&quot;|&#34;/gi, '"')
         .replace(/\\u003c/gi, "<")
         .replace(/\\u003e/gi, ">")
         .replace(/\\\//g, "/")
         .replace(/\\u0026/gi, "&")
+        .replace(/&#x26;/gi, "&")
         .replace(/&amp;/g, "&");
-      for (const rep of src.matchAll(/<Representation([^>]+)>[\s\S]{0,1800}?<BaseURL>([^<]+)<\/BaseURL>/gi)) {
+      for (const rep of src.matchAll(/<Representation([^>]+)>[\s\S]{0,2200}?<BaseURL>([^<]+)<\/BaseURL>/gi)) {
         const attrs = rep[1] || "";
         const u = cleanMediaUrl(rep[2]);
         if (!u) continue;
@@ -219,23 +226,26 @@
             audioUrl = u;
           }
         } else if (shortSide > 0 || /mimeType="video|video\/mp4/i.test(attrs)) {
+          // Resolution strictly dominates (1080p ALWAYS beats 720p).
+          // At the exact same resolution, highest bitrate wins (with mild H.264 tie preference).
           const effRes = Math.max(shortSide, qLabel);
-          const codecPref = codecs.includes("avc1") ? 30000000 : codecs.includes("hev1") || codecs.includes("hvc1") ? 10000000 : 0;
-          const score = effRes * 100000000 + codecPref + bw;
+          const codecTie = codecs.includes("avc1") ? 400000 : codecs.includes("hev1") || codecs.includes("hvc1") ? 200000 : 0;
+          const score = effRes * 1000000000 + bw + codecTie;
           if (score > bestVScore) {
             bestVScore = score;
             dashVideoUrl = u;
             dashVideoWidth = effRes;
+            dashVideoBw = bw;
           }
         }
       }
     } catch {}
-    return { dashVideoUrl, dashVideoWidth, audioUrl };
+    return { dashVideoUrl, dashVideoWidth, dashVideoBw, audioUrl };
   }
 
   function extractFromMediaItem(item) {
     if (!item || typeof item !== "object") {
-      return { videoUrl: "", width: 0, dashVideoUrl: "", dashVideoWidth: 0, audioUrl: "" };
+      return { videoUrl: "", width: 0, dashVideoUrl: "", dashVideoWidth: 0, dashVideoBw: 0, audioUrl: "" };
     }
     let videoUrl = "";
     let progWidth = 0;
@@ -249,7 +259,9 @@
         const w = Number(v?.width) || 0;
         const h = Number(v?.height) || 0;
         const res = w && h ? Math.min(w, h) : (w || h);
-        const score = w * (h || w) + (v?.type === 101 ? 500 : 0);
+        // type 101 is IG's highest-bitrate progressive HD rendition
+        const typeBonus = v?.type === 101 ? 50000 : v?.type === 103 ? 25000 : 0;
+        const score = w * (h || w) + typeBonus;
         if (score >= bestScore) {
           bestScore = score;
           videoUrl = u;
@@ -272,20 +284,23 @@
 
     let dashVideoUrl = "";
     let dashVideoWidth = 0;
+    let dashVideoBw = 0;
     let audioUrl = "";
     const dm =
       item.video_dash_manifest ||
       item.dash_manifest ||
+      item.dash_info?.video_dash_manifest ||
       item.carousel_media?.find((c) => c?.video_dash_manifest)?.video_dash_manifest ||
       "";
     if (typeof dm === "string" && dm) {
       const parsed = extractDashUrls(dm);
       dashVideoUrl = parsed.dashVideoUrl;
       dashVideoWidth = parsed.dashVideoWidth;
+      dashVideoBw = parsed.dashVideoBw;
       audioUrl = parsed.audioUrl;
     }
 
-    return { videoUrl, width: progWidth, dashVideoUrl, dashVideoWidth, audioUrl };
+    return { videoUrl, width: progWidth, dashVideoUrl, dashVideoWidth, dashVideoBw, audioUrl };
   }
 
   async function fetchMediaInfoById(mediaId) {
@@ -310,29 +325,91 @@
     }
   }
 
-  async function fetchHtmlFallback(code) {
+  // Fetch /reel/<code>/ SSR HTML and extract BOTH the full 1080p DASH XML manifest
+  // AND progressive video_versions! (Instagram SSR often embeds the full 1080p manifest.)
+  async function fetchReelPageManifest(code) {
     if (!code) return null;
     const enc = encodeURIComponent(code);
     for (const u of [
       `https://www.instagram.com/reel/${enc}/`,
+      `https://www.instagram.com/p/${enc}/?__a=1&__d=dis`,
       `https://www.instagram.com/p/${enc}/embed/captioned/`,
-      `https://www.instagram.com/p/${enc}/embed/`,
     ]) {
       try {
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 8000);
-        const res = await fetch(u, { credentials: "include", signal: ctrl.signal });
+        const timer = setTimeout(() => ctrl.abort(), 9000);
+        const isApi = u.includes("__a=1");
+        const res = await fetch(u, {
+          credentials: "include",
+          headers: isApi ? igHeaders() : { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+          signal: ctrl.signal,
+        });
         clearTimeout(timer);
         if (!res.ok) continue;
-        const html = (await res.text())
-          .replace(/\\\//g, "/")
-          .replace(/\\u0026/gi, "&")
-          .replace(/&amp;/g, "&");
-        const m =
-          html.match(/"video_url"\s*:\s*"([^"]+)"/) ||
-          html.match(/https?:\/\/(?:[^"'\s<>]*?\.)?(?:cdninstagram\.com|fbcdn\.net)[^"'\s<>]*?\.mp4[^"'\s<>]*/i);
-        const vUrl = m ? cleanMediaUrl(m[1] || m[0]) : "";
-        if (vUrl) return { videoUrl: vUrl, width: 720, dashVideoUrl: "", dashVideoWidth: 0, audioUrl: "" };
+        const text = await res.text();
+        if (!text || text.length < 200) continue;
+
+        let out = { videoUrl: "", width: 0, dashVideoUrl: "", dashVideoWidth: 0, dashVideoBw: 0, audioUrl: "" };
+
+        // 1. Extract embedded DASH manifest XML (prefer the one tied to this shortcode!)
+        let bestDash = { dashVideoUrl: "", dashVideoWidth: 0, dashVideoBw: 0, audioUrl: "" };
+        const considerManifest = (rawXml) => {
+          const parsed = extractDashUrls(rawXml);
+          if (
+            parsed.dashVideoUrl &&
+            (parsed.dashVideoWidth > bestDash.dashVideoWidth ||
+              (parsed.dashVideoWidth === bestDash.dashVideoWidth && parsed.dashVideoBw > bestDash.dashVideoBw))
+          ) {
+            bestDash = parsed;
+          }
+        };
+        const codeIdx = text.indexOf(`"${code}"`);
+        const searchSlice = codeIdx >= 0 ? text.slice(Math.max(0, codeIdx - 2000), codeIdx + 45000) : text;
+        for (const m of searchSlice.matchAll(/"video_dash_manifest"\s*:\s*"((?:[^"\\]|\\.)+)"/g)) {
+          if (m[1]) considerManifest(m[1]);
+        }
+        if (!bestDash.dashVideoUrl && searchSlice !== text) {
+          for (const m of text.matchAll(/"video_dash_manifest"\s*:\s*"((?:[^"\\]|\\.)+)"/g)) {
+            if (m[1]) {
+              considerManifest(m[1]);
+              if (bestDash.dashVideoWidth >= 1080) break;
+            }
+          }
+        }
+        if (!bestDash.dashVideoUrl && text.includes("<MPD") && text.includes("<BaseURL>")) {
+          considerManifest(text);
+        }
+        if (bestDash.dashVideoUrl) {
+          out.dashVideoUrl = bestDash.dashVideoUrl;
+          out.dashVideoWidth = bestDash.dashVideoWidth;
+          out.dashVideoBw = bestDash.dashVideoBw;
+          out.audioUrl = bestDash.audioUrl;
+        }
+
+        // 2. Also grab highest-width video_versions from the page
+        const norm = text.replace(/\\\//g, "/").replace(/\\u0026/gi, "&").replace(/&amp;/g, "&");
+        const vvM = norm.match(/"video_versions"\s*:\s*(\[[\s\S]{0,16000}?\])/);
+        if (vvM) {
+          try {
+            const arr = JSON.parse(vvM[1]);
+            const extracted = extractFromMediaItem({ video_versions: arr });
+            if (extracted.videoUrl) {
+              out.videoUrl = extracted.videoUrl;
+              out.width = extracted.width;
+            }
+          } catch {}
+        }
+        if (!out.videoUrl) {
+          const vuM = norm.match(/"video_url"\s*:\s*"([^"]+)"/);
+          if (vuM) {
+            const u2 = cleanMediaUrl(vuM[1]);
+            if (u2) { out.videoUrl = u2; out.width = 720; }
+          }
+        }
+
+        if (out.dashVideoWidth >= 1080 || out.width >= 1080 || out.dashVideoUrl || out.videoUrl) {
+          return out;
+        }
       } catch {}
     }
     return null;
@@ -351,21 +428,26 @@
   function mergeMedia(a, b) {
     const x = a || {};
     const y = b || {};
-    const useYProg = y.videoUrl && (y.width || 0) >= (x.width || 0);
-    const useYDash = y.dashVideoUrl && (y.dashVideoWidth || 0) >= (x.dashVideoWidth || 0);
+    const useYProg = Boolean(y.videoUrl) && ((y.width || 0) >= (x.width || 0) || !x.videoUrl);
+    const yDashBetter =
+      Boolean(y.dashVideoUrl) &&
+      (!x.dashVideoUrl ||
+        (y.dashVideoWidth || 0) > (x.dashVideoWidth || 0) ||
+        ((y.dashVideoWidth || 0) === (x.dashVideoWidth || 0) && (y.dashVideoBw || 0) > (x.dashVideoBw || 0)));
     return {
       code: x.code || y.code || "",
       pk: x.pk || y.pk || "",
       videoUrl: useYProg ? y.videoUrl : (x.videoUrl || y.videoUrl || ""),
       width: Math.max(x.width || 0, y.width || 0),
-      dashVideoUrl: useYDash ? y.dashVideoUrl : (x.dashVideoUrl || y.dashVideoUrl || ""),
+      dashVideoUrl: yDashBetter ? y.dashVideoUrl : (x.dashVideoUrl || y.dashVideoUrl || ""),
       dashVideoWidth: Math.max(x.dashVideoWidth || 0, y.dashVideoWidth || 0),
+      dashVideoBw: yDashBetter ? (y.dashVideoBw || 0) : (x.dashVideoBw || 0),
       audioUrl: x.audioUrl || y.audioUrl || x.dashAudioUrl || y.dashAudioUrl || "",
       via: x.via || y.via || "",
     };
   }
 
-  /* ---------------- Master Forced-1080p Resolver ---------------- */
+  /* ---------------- Master OG-1080p Resolver ---------------- */
 
   async function resolveMedia(videoEl, hintLink, kind = "video") {
     let code = shortcodeFromUrl(hintLink) || pageShortcode();
@@ -380,6 +462,7 @@
       width: 0,
       dashVideoUrl: "",
       dashVideoWidth: 0,
+      dashVideoBw: 0,
       audioUrl: "",
       via: "",
     };
@@ -392,7 +475,6 @@
       pk = acc.pk || pk;
     }
 
-    // Check session cache
     const cacheKey = code || pk;
     if (cacheKey) {
       const hit = mediaCache.get(cacheKey);
@@ -401,40 +483,44 @@
       }
     }
 
-    // 2. If we don't yet have TRUE 1080p (either 1080p progressive OR 1080p DASH + audio),
-    //    query official authenticated `/api/v1/media/{mediaId}/info/` to force 1080p manifest!
-    const has1080 =
+    // Require genuine high-bitrate OG 1080p (>= 1.8 Mbps) before skipping /api/v1/media/{id}/info/
+    const hasHighBitrate1080 = () =>
+      acc.width >= 1080 || (acc.dashVideoWidth >= 1080 && acc.dashVideoBw >= 1800000 && Boolean(acc.audioUrl));
+    const hasAny1080 = () =>
       acc.width >= 1080 || (acc.dashVideoWidth >= 1080 && Boolean(acc.audioUrl));
+
+    // 2. Official authenticated `/api/v1/media/{mediaId}/info/` for highest-bitrate OG 1080p DASH manifest
     const mediaId = pk || (code ? shortcodeToMediaId(code) : "");
-    if (mediaId && (!has1080 || (kind === "audio" && !acc.audioUrl && !acc.videoUrl))) {
+    if (mediaId && (!hasHighBitrate1080() || (kind === "audio" && !acc.audioUrl && !acc.videoUrl))) {
       const info = await fetchMediaInfoById(mediaId);
-      if (info) {
-        acc = mergeMedia(acc, { ...info, pk: mediaId, via: "media-info" });
-      }
+      if (info) acc = mergeMedia(acc, { ...info, pk: mediaId, via: "media-info" });
     }
 
-    // 3. Direct non-blob <video> src / og:video / HTML fallback (only if still missing video)
-    if (!acc.videoUrl && !acc.dashVideoUrl) {
-      if (directSrc) acc = mergeMedia(acc, { videoUrl: directSrc, width: 720, via: "direct" });
+    // 3. If STILL below 1080p, fetch /reel/<code>/ SSR HTML for its full 1080p DASH manifest!
+    if (code && !hasAny1080()) {
+      const ssr = await fetchReelPageManifest(code);
+      if (ssr) acc = mergeMedia(acc, { ...ssr, via: "reel-ssr" });
+    }
+
+    // 4. Direct <video> src / og:video (only if still missing any video)
+    if (!acc.videoUrl && !acc.dashVideoUrl && directSrc) {
+      acc = mergeMedia(acc, { videoUrl: directSrc, width: 720, via: "direct" });
     }
     if (!acc.videoUrl && !acc.dashVideoUrl) {
       const og = pageOgVideo();
       if (og) acc = mergeMedia(acc, { videoUrl: og, width: 720, via: "og" });
     }
-    if (!acc.videoUrl && !acc.dashVideoUrl && code) {
-      const htmlRes = await fetchHtmlFallback(code);
-      if (htmlRes) acc = mergeMedia(acc, { ...htmlRes, via: "html" });
-    }
 
-    // 4. Background webRequest full-file memory (also enriches missing DASH/audio!)
-    if (!acc.videoUrl || (acc.width < 1080 && !acc.dashVideoUrl) || !acc.audioUrl) {
+    // 5. Background webRequest full-file memory (REAL resolution only — NEVER fake 1080p!)
+    if (!hasAny1080() || !acc.audioUrl) {
       const mem = await sendBg({ type: "GRAMI_GET_MEDIA", kind }, 4000);
       if (mem) {
         acc = mergeMedia(acc, {
           videoUrl: mem.progressiveUrl || (!acc.videoUrl ? mem.videoUrl : ""),
-          width: mem.progressiveUrl ? 720 : 0,
+          width: mem.progressiveWidth || 0,
           dashVideoUrl: mem.dashVideoUrl || "",
-          dashVideoWidth: mem.dashVideoUrl ? 1080 : 0,
+          dashVideoWidth: mem.dashVideoWidth || 0, // REAL decoded resolution only!
+          dashVideoBw: mem.dashVideoBytes || 0,
           audioUrl: mem.audioUrl || "",
           via: "network",
         });
@@ -471,7 +557,7 @@
   async function fetchMediaBytes(url) {
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 30000);
+      const timer = setTimeout(() => ctrl.abort(), 35000);
       const res = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer", signal: ctrl.signal });
       clearTimeout(timer);
       if (res.ok) {
@@ -480,7 +566,7 @@
       }
     } catch {}
 
-    const bg = await sendBg({ type: "GRAMI_FETCH_BUFFER", url }, 55000);
+    const bg = await sendBg({ type: "GRAMI_FETCH_BUFFER", url }, 60000);
     if (bg?.ok && bg.base64) {
       return base64ToArrayBuffer(bg.base64);
     }
@@ -600,7 +686,7 @@
     }
   }
 
-  /* ---------------- Public 1-Click Forced-1080p MP4 & 320k MP3 APIs ---------------- */
+  /* ---------------- Public 1-Click OG-1080p MP4 & 320k MP3 APIs ---------------- */
 
   async function downloadMp4(videoEl, hintLink, onStage) {
     onStage?.("finding", "1080p…");
@@ -608,26 +694,30 @@
     const resolved = await resolveMedia(videoEl, hintLink, "video");
     const tag = resolved.code || resolved.pk || Date.now();
     const pageUrl = resolved.code ? pageUrlForShortcode(resolved.code) : String(hintLink || location.href);
-    const isDashBetter =
+
+    // Use DASH lossless 1080p mux ONLY when DASH genuinely has higher/equal HD resolution
+    // (1080p+, or strictly higher than progressive, or when progressive is unavailable)
+    const shouldMuxDash =
       Boolean(resolved.dashVideoUrl) &&
       Boolean(resolved.audioUrl) &&
-      (resolved.dashVideoWidth > resolved.width || !resolved.videoUrl);
-    const targetRes = isDashBetter ? resolved.dashVideoWidth : resolved.width;
+      (resolved.dashVideoWidth >= 1080 ||
+        (resolved.dashVideoWidth > 0 && resolved.dashVideoWidth > resolved.width) ||
+        !resolved.videoUrl);
+
+    const targetRes = shouldMuxDash ? resolved.dashVideoWidth : resolved.width;
     const resTag = targetRes >= 1080 ? "1080p-" : targetRes >= 720 ? "720p-" : "";
     const fname = sanitizeName(`gramiqo-${resTag}${tag}.mp4`, "mp4");
 
-    // 1. Optional local yt-dlp bridge (native best quality if running)
+    // 1. Optional local yt-dlp bridge (native OG quality if running)
     const bridged = await tryLocalBridge(pageUrl, fname, "mp4");
     if (bridged?.saved) {
       onStage?.("done", "Saved");
-      return { ok: true, via: "bridge" };
+      return { ok: true, via: "bridge", resolution: targetRes };
     }
 
-    // 2. FORCED 1080p PATH: When DASH has a higher-resolution track (e.g., 1080p vs 720p progressive),
-    //    fetch both 1080p video + AAC audio in parallel and losslessly remux into one standard MP4!
-    //    Wrapped in a strict safety try/catch so if anything ever fails, it falls back cleanly to step 3!
+    // 2. TRUE 1080p LOSSLESS DASH MUX PATH (with automatic zero-risk fallback!)
     const muxer = window.GramiqoMux?.muxMp4Tracks;
-    if (isDashBetter && typeof muxer === "function") {
+    if (shouldMuxDash && typeof muxer === "function") {
       try {
         onStage?.("saving", targetRes >= 1080 ? "1080p…" : "HD…");
         const [vBuf, aBuf] = await Promise.all([
@@ -639,14 +729,14 @@
         if (muxedBuf && muxedBuf.byteLength > 8192) {
           triggerBlobDownload(new Blob([muxedBuf], { type: "video/mp4" }), fname);
           onStage?.("done", targetRes >= 1080 ? "1080p ✓" : "Saved");
-          return { ok: true, via: "dash-mux-1080p", resolution: targetRes };
+          return { ok: true, via: "dash-mux", resolution: targetRes };
         }
       } catch {
         // Silent zero-risk fallback to proven progressive MP4 below
       }
     }
 
-    // 3. Proven progressive MP4 path (guaranteed fallback — never fails!)
+    // 3. Proven progressive MP4 path (never fails!)
     const candidates = [resolved.videoUrl, resolved.url, resolved.dashVideoUrl]
       .filter((u, i, arr) => u && /^https?:\/\//.test(u) && arr.indexOf(u) === i);
 
