@@ -45,7 +45,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return false;
 
   if (msg.type === "GRAMI_PING") {
-    sendResponse({ ok: true, ver: "3.1.0" });
+    sendResponse({ ok: true, ver: "3.2.0" });
     return false;
   }
 
@@ -694,5 +694,34 @@ try {
       mediaByTab.delete(tabId);
       ytMediaByTab.delete(tabId);
     }
+  });
+} catch {}
+
+/* ---------------- MV3 DeclarativeNetRequest Ad Blocker Sync ---------------- */
+
+async function syncAdblockRuleset(enabled) {
+  try {
+    if (!chrome.declarativeNetRequest?.updateEnabledRulesets) return;
+    await chrome.declarativeNetRequest.updateEnabledRulesets(
+      enabled !== false
+        ? { enableRulesetIds: ["ruleset_adblock"], disableRulesetIds: [] }
+        : { enableRulesetIds: [], disableRulesetIds: ["ruleset_adblock"] }
+    );
+  } catch {}
+}
+
+try {
+  chrome.storage?.sync?.get?.({ adblockEnabled: true }, (s) => {
+    syncAdblockRuleset(s?.adblockEnabled !== false);
+  });
+  chrome.storage?.onChanged?.addListener?.((changes, area) => {
+    if (area === "sync" && changes.adblockEnabled) {
+      syncAdblockRuleset(changes.adblockEnabled.newValue !== false);
+    }
+  });
+  chrome.runtime?.onInstalled?.addListener?.(() => {
+    chrome.storage?.sync?.get?.({ adblockEnabled: true }, (s) => {
+      syncAdblockRuleset(s?.adblockEnabled !== false);
+    });
   });
 } catch {}

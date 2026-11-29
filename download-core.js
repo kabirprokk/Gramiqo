@@ -483,11 +483,12 @@
       }
     }
 
-    // Require genuine high-bitrate OG 1080p (>= 1.8 Mbps) before skipping /api/v1/media/{id}/info/
+    // Require genuine high-bitrate OG 1080p DASH (>= 1.8 Mbps) before skipping /api/v1/media/{id}/info/
+    // Never let compressed progressive video_versions (which lack bitrate info) skip the full 1080p DASH manifest!
     const hasHighBitrate1080 = () =>
-      acc.width >= 1080 || (acc.dashVideoWidth >= 1080 && acc.dashVideoBw >= 1800000 && Boolean(acc.audioUrl));
+      acc.dashVideoWidth >= 1080 && acc.dashVideoBw >= 1800000 && Boolean(acc.audioUrl);
     const hasAny1080 = () =>
-      acc.width >= 1080 || (acc.dashVideoWidth >= 1080 && Boolean(acc.audioUrl));
+      acc.dashVideoWidth >= 1080 && Boolean(acc.audioUrl);
 
     // 2. Official authenticated `/api/v1/media/{mediaId}/info/` for highest-bitrate OG 1080p DASH manifest
     const mediaId = pk || (code ? shortcodeToMediaId(code) : "");
@@ -625,6 +626,13 @@
 
     const blockSize = 1152;
     const chunks = [];
+    const yieldFast = (() => {
+      if (typeof MessageChannel !== "undefined") {
+        const ch = new MessageChannel();
+        return () => new Promise((r) => { ch.port1.onmessage = r; ch.port2.postMessage(null); });
+      }
+      return () => new Promise((r) => setTimeout(r, 0));
+    })();
     for (let i = 0; i < left.length; i += blockSize) {
       const lChunk = left.subarray(i, i + blockSize);
       const mp3buf =
@@ -632,8 +640,8 @@
           ? encoder.encodeBuffer(lChunk, right.subarray(i, i + blockSize))
           : encoder.encodeBuffer(lChunk);
       if (mp3buf && mp3buf.length > 0) chunks.push(new Uint8Array(mp3buf));
-      if (i % (blockSize * 120) === 0) {
-        await new Promise((r) => setTimeout(r, 0));
+      if (i > 0 && i % (blockSize * 400) === 0) {
+        await yieldFast();
       }
     }
     const end = encoder.flush();
@@ -645,8 +653,12 @@
 
   async function tryLocalBridge(pageUrl, filename, format = "mp4") {
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 650);
+      const pingCtrl = new AbortController();
+      const pingTimer = setTimeout(() => pingCtrl.abort(), 120);
+      const ping = await fetch(BRIDGE_URL, { method: "GET", signal: pingCtrl.signal });
+      clearTimeout(pingTimer);
+      if (!ping.ok) return null;
+
       const res = await fetch(BRIDGE_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -655,9 +667,7 @@
           filename: sanitizeName(filename, format),
           format,
         }),
-        signal: ctrl.signal,
       });
-      clearTimeout(timer);
       if (!res.ok) return null;
       const j = await res.json().catch(() => null);
       return j && j.saved ? j : null;
@@ -695,13 +705,13 @@
     const tag = resolved.code || resolved.pk || Date.now();
     const pageUrl = resolved.code ? pageUrlForShortcode(resolved.code) : String(hintLink || location.href);
 
-    // Use DASH lossless 1080p mux ONLY when DASH genuinely has higher/equal HD resolution
-    // (1080p+, or strictly higher than progressive, or when progressive is unavailable)
+    // Always prefer full-bitrate DASH (1080p+ or equal/higher res than compressed progressive)
     const shouldMuxDash =
       Boolean(resolved.dashVideoUrl) &&
       Boolean(resolved.audioUrl) &&
       (resolved.dashVideoWidth >= 1080 ||
-        (resolved.dashVideoWidth > 0 && resolved.dashVideoWidth > resolved.width) ||
+        (resolved.dashVideoWidth > 0 && resolved.dashVideoWidth >= resolved.width) ||
+        resolved.dashVideoBw >= 1500000 ||
         !resolved.videoUrl);
 
     const targetRes = shouldMuxDash ? resolved.dashVideoWidth : resolved.width;

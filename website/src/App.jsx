@@ -16,8 +16,9 @@ import { BrandMark } from "./components/BrandMark.jsx";
 import { InteractivePreview } from "./components/InteractivePreview.jsx";
 import { WebDownloader } from "./components/WebDownloader.jsx";
 
-const ZIP_URL = "/gramiqo-extension.zip";
-const ZIP_FILENAME = "Gramiqo-v3.1.1.zip";
+const APP_VERSION = typeof __GRAMIQO_VERSION__ !== "undefined" ? __GRAMIQO_VERSION__ : "3.2.0";
+const ZIP_URL = `/gramiqo-extension.zip?v=${APP_VERSION}`;
+const ZIP_FILENAME = `Gramiqo-v${APP_VERSION}.zip`;
 const REPO_URL = "https://github.com/kabirprokk/Gramiqo";
 const ISSUE_URL = "https://github.com/kabirprokk/Gramiqo/issues/new";
 const EASE = [0.22, 1, 0.36, 1];
@@ -25,19 +26,19 @@ const EASE = [0.22, 1, 0.36, 1];
 const FAQS = [
   {
     q: "What quality do MP4 and MP3 downloads use",
-    a: "Original full 1080p by default. Gramiqo reads Instagram's highest-bitrate 1080p DASH video and AAC audio streams and losslessly remuxes them locally into a single MP4, and MP3 encodes 320kbps stereo audio right inside your browser.",
+    a: "Full original 1080p+ by default on both Instagram and YouTube. Gramiqo captures the live 1080p/4K stream or highest-bitrate DASH/HLS tracks, losslessly muxes MP4 on-device, and encodes 320kbps stereo MP3 locally.",
+  },
+  {
+    q: "How does the built-in Ad Blocker work",
+    a: "Gramiqo combines 160+ Manifest V3 network-level declarativeNetRequest rules with YouTube player ad-stripping and clean cosmetic rules across all websites — blocking pre-rolls, mid-rolls, banners, and popunders automatically.",
+  },
+  {
+    q: "How does YouTube clip trimming work",
+    a: "Drag the two handles on the trim bar beneath any YouTube video (or click Trim on Shorts) to pick an exact Start and End timestamp, preview the loop, and download just that segment as MP4 or 320kbps MP3.",
   },
   {
     q: "Does Gramiqo collect data or require an account",
-    a: "No. Everything runs locally in your browser using your existing Instagram session. There is no tracking, no analytics, and no login required.",
-  },
-  {
-    q: "How does the download pill avoid breaking Instagram's video player",
-    a: "Instead of injecting buttons inside Instagram's React containers, Gramiqo renders a lightweight viewport layer synced to each visible video frame. Play, pause, and scroll gestures stay untouched.",
-  },
-  {
-    q: "What happens if a reel uses segmented DASH streaming",
-    a: "Gramiqo fetches the full 1080p video and audio tracks and remuxes them losslessly on-device into a standard MP4 — with instant fallback to Instagram's progressive stream or the optional local yt-dlp bridge.",
+    a: "No. Everything runs locally in your browser with zero tracking, zero analytics, and no Gramiqo login.",
   },
   {
     q: "Which desktop browsers work with Gramiqo",
@@ -245,13 +246,13 @@ export default function App() {
             transition={{ duration: 0.42, ease: EASE }}
           >
             <h1 className="text-[40px] font-medium leading-[1.06] tracking-[-0.03em] text-[var(--ink)] sm:text-[56px]">
-              One-click video saves and clip trimming for Instagram &amp; YouTube
+              Video downloads, clip trimming, and universal ad blocking
             </h1>
 
             <p className="mt-5 max-w-[34rem] text-[18px] leading-[1.55] text-[var(--ink-2)]">
               Save full-quality 1080p+ MP4 and 320kbps MP3 on Instagram and YouTube, drag a
-              2-handle trim bar to clip any exact segment, scrub Reels freely, and browse an open
-              5-column Instagram video search.
+              2-handle bar to clip any YouTube segment, scrub Reels freely, browse 5-column
+              Instagram video search, and block ads across YouTube and every website.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -261,7 +262,7 @@ export default function App() {
                 className="inline-flex h-11 items-center gap-2 rounded-[10px] bg-[var(--btn-primary-bg)] px-5 text-[15px] font-medium text-[var(--btn-primary-ink)] transition-colors duration-150 hover:bg-[var(--btn-primary-hover)] active:scale-[0.98]"
               >
                 <Download className="h-4 w-4" strokeWidth={1.5} />
-                <span>Download for Chrome</span>
+                <span>Download v{APP_VERSION}</span>
               </a>
               <a
                 href="#saver"
@@ -287,12 +288,11 @@ export default function App() {
         <div className="mx-auto max-w-[1200px] px-6">
           <div className="max-w-lg">
             <h2 className="text-[32px] font-medium leading-[1.15] tracking-[-0.02em] text-[var(--ink)]">
-              Instagram &amp; YouTube, zero bloat
+              Instagram, YouTube &amp; web — zero bloat
             </h2>
             <p className="mt-3 text-[15px] leading-[1.6] text-[var(--ink-2)]">
-              Only the tools you actually use: full-quality MP4 &amp; 320kbps MP3 downloads,
-              2-handle YouTube clip trimming, a minimal Reel time bar, and 5-column Instagram
-              video search.
+              Only what you asked for: 1080p+ MP4 &amp; 320kbps MP3 saves, a 2-handle YouTube clip
+              trimmer, minimal Reel time bar, 5-column Instagram search, and universal ad blocking.
             </p>
           </div>
 
@@ -303,19 +303,18 @@ export default function App() {
             >
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-medium text-[var(--accent)]">Video downloads</span>
+                  <span className="text-[13px] font-medium text-[var(--accent)]">Instagram &amp; YouTube</span>
                   <span className="font-mono text-[12px] text-[var(--ink-3)] tabular-nums">
-                    MP4 · 320k MP3
+                    1080p+ MP4 · 320k MP3
                   </span>
                 </div>
                 <h3 className="mt-3 text-[22px] font-medium leading-[1.25] tracking-[-0.015em] text-[var(--ink)]">
-                  Full quality right on the video corner
+                  Full-quality downloads &amp; 2-handle clip trimming
                 </h3>
                 <p className="mt-3 max-w-xl text-[15px] leading-[1.6] text-[var(--ink-2)]">
-                  A single frosted control tracks every visible Reel, feed video, and story in the
-                  top-right corner of the frame. Clicking MP4 pulls Instagram's highest-bitrate
-                  1080p stream and remuxes it losslessly on-device. Clicking MP3 decodes the audio
-                  and encodes 320kbps stereo MP3 locally.
+                  Grab full 1080p+ MP4 and 320kbps stereo MP3 from Instagram Reels, Stories, and
+                  YouTube videos or Shorts. Drag the 2-handle trim bar on YouTube to export any
+                  exact Start → End clip losslessly on-device.
                 </p>
               </div>
 
@@ -324,7 +323,7 @@ export default function App() {
                   <div className="font-mono text-[20px] font-medium text-[var(--ink)] tabular-nums">
                     1080p+
                   </div>
-                  <div className="mt-0.5 text-[13px] text-[var(--ink-3)]">Default video</div>
+                  <div className="mt-0.5 text-[13px] text-[var(--ink-3)]">Original video</div>
                 </div>
                 <div>
                   <div className="font-mono text-[20px] font-medium text-[var(--ink)] tabular-nums">
@@ -334,9 +333,9 @@ export default function App() {
                 </div>
                 <div>
                   <div className="font-mono text-[20px] font-medium text-[var(--ink)] tabular-nums">
-                    0 DOM
+                    Start → End
                   </div>
-                  <div className="mt-0.5 text-[13px] text-[var(--ink-3)]">React edits</div>
+                  <div className="mt-0.5 text-[13px] text-[var(--ink-3)]">Exact YT clip</div>
                 </div>
               </div>
             </div>
@@ -347,24 +346,48 @@ export default function App() {
             >
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-medium text-[var(--ink-2)]">Desktop search</span>
-                  <kbd className="rounded-[4px] border border-[var(--line-strong)] bg-[var(--bg-raised)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-2)]">
-                    /
-                  </kbd>
+                  <span className="text-[13px] font-medium text-[var(--accent)]">Ad Blocker</span>
+                  <span className="font-mono text-[12px] text-[var(--ink-3)] tabular-nums">
+                    MV3 · All Sites
+                  </span>
                 </div>
                 <h3 className="mt-3 text-[22px] font-medium leading-[1.25] tracking-[-0.015em] text-[var(--ink)]">
-                  Videos inside Instagram Search
+                  Blocks ads on YouTube &amp; every website
                 </h3>
                 <p className="mt-3 text-[15px] leading-[1.6] text-[var(--ink-2)]">
-                  On phones, searching a topic shows Reels right away. Gramiqo restores an open
-                  5-column video grid directly across the desktop search canvas, with live muted
-                  hover previews alongside Accounts and Tags filters.
+                  160+ network-level declarativeNetRequest rules paired with YouTube player
+                  ad-stripping and clean cosmetic rules remove pre-rolls, mid-rolls, popunders, and
+                  banners across the entire web.
                 </p>
               </div>
 
               <div className="mt-8 flex items-center justify-between border-t border-[var(--line)] pt-5 text-[13px] text-[var(--ink-2)]">
-                <span>Hover any search result to save</span>
-                <span className="font-mono text-[12px] text-[var(--ink)]">MP4 / MP3</span>
+                <span>Toggle anytime in extension popup</span>
+                <span className="font-mono text-[12px] text-[var(--ink)]">YT · IG · Web</span>
+              </div>
+            </div>
+
+            <div
+              className="flex flex-col justify-between rounded-[16px] border border-[var(--line)] bg-[var(--bg-card)] p-6 sm:p-8 lg:col-span-12"
+              style={{ boxShadow: "var(--inset-top)" }}
+            >
+              <div className="grid gap-6 lg:grid-cols-2 lg:items-center">
+                <div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[13px] font-medium text-[var(--ink-2)]">Instagram Search &amp; Time Bar</span>
+                    <kbd className="rounded-[4px] border border-[var(--line-strong)] bg-[var(--bg-raised)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-2)]">
+                      /
+                    </kbd>
+                  </div>
+                  <h3 className="mt-3 text-[22px] font-medium leading-[1.25] tracking-[-0.015em] text-[var(--ink)]">
+                    5-column video search &amp; draggable Reel time bar
+                  </h3>
+                </div>
+                <p className="text-[15px] leading-[1.6] text-[var(--ink-2)]">
+                  Search Instagram topics in an open 5-column live video grid alongside Accounts and
+                  Tags, and scrub any Instagram Reel or feed video with a subtle clickable and
+                  draggable hairline time bar.
+                </p>
               </div>
             </div>
           </div>
@@ -406,7 +429,7 @@ export default function App() {
               download={ZIP_FILENAME}
               className="text-[14px] font-medium text-[var(--accent)] transition-opacity duration-150 hover:opacity-80"
             >
-              Download Gramiqo v3.0.0 ZIP →
+              Download Gramiqo v{APP_VERSION} ZIP →
             </a>
           </div>
 
@@ -415,7 +438,7 @@ export default function App() {
               <div className="font-mono text-[12px] text-[var(--ink-3)] tabular-nums">01</div>
               <h3 className="mt-2 text-[16px] font-medium text-[var(--ink)]">Download and unzip</h3>
               <p className="mt-2 text-[14px] leading-[1.6] text-[var(--ink-2)]">
-                Download the Gramiqo v3.0.0 ZIP package and extract the folder to your computer.
+                Download the Gramiqo v{APP_VERSION} ZIP package and extract the folder to your computer.
               </p>
             </div>
 

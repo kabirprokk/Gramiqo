@@ -1,5 +1,6 @@
-// Gramiqo v3.0 — popup.js
+// Gramiqo v3.2.0 — popup.js
 const DEFAULTS = {
+  adblockEnabled: true,
   downloadBtn: true,
   showMp3: true,
   videoScrubber: true,
@@ -8,6 +9,12 @@ const DEFAULTS = {
 };
 
 document.addEventListener("DOMContentLoaded", async () => {
+  try {
+    const vEl = document.getElementById("gqVer");
+    const ver = chrome.runtime.getManifest?.()?.version;
+    if (vEl && ver) vEl.textContent = `v${ver}`;
+  } catch {}
+
   let stored = { ...DEFAULTS };
   try {
     stored = await chrome.storage.sync.get(DEFAULTS);

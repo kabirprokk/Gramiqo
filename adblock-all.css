@@ -1,0 +1,88 @@
+/* Gramiqo v3.2.0 — adblock-all.css
+   Universal cosmetic ad blocking across ALL websites + YouTube + Instagram.
+   Scoped with html:not([data-gq-adblock="0"]) so toggling off restores immediately.
+*/
+
+/* ---------- YouTube Ads & Promoted Slots ---------- */
+html:not([data-gq-adblock="0"]) ytd-ad-slot-renderer,
+html:not([data-gq-adblock="0"]) ytd-in-feed-ad-layout-renderer,
+html:not([data-gq-adblock="0"]) ytd-promoted-sparkles-web-renderer,
+html:not([data-gq-adblock="0"]) ytd-promoted-sparkles-text-search-renderer,
+html:not([data-gq-adblock="0"]) ytd-promoted-video-renderer,
+html:not([data-gq-adblock="0"]) ytd-compact-promoted-video-renderer,
+html:not([data-gq-adblock="0"]) ytd-display-ad-renderer,
+html:not([data-gq-adblock="0"]) ytd-companion-slot-renderer,
+html:not([data-gq-adblock="0"]) ytd-action-companion-ad-renderer,
+html:not([data-gq-adblock="0"]) ytd-banner-promo-renderer,
+html:not([data-gq-adblock="0"]) ytd-statement-banner-renderer,
+html:not([data-gq-adblock="0"]) ytd-primetime-promo-renderer,
+html:not([data-gq-adblock="0"]) ytd-mealbar-promo-renderer,
+html:not([data-gq-adblock="0"]) ytd-merch-shelf-renderer,
+html:not([data-gq-adblock="0"]) #masthead-ad,
+html:not([data-gq-adblock="0"]) #player-ads,
+html:not([data-gq-adblock="0"]) .ytp-ad-overlay-container,
+html:not([data-gq-adblock="0"]) .ytp-ad-module,
+html:not([data-gq-adblock="0"]) .ytp-ad-image-overlay,
+html:not([data-gq-adblock="0"]) .ytp-ad-text-overlay,
+html:not([data-gq-adblock="0"]) .ytd-banner-promo-renderer,
+html:not([data-gq-adblock="0"]) ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
+html:not([data-gq-adblock="0"]) ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
+html:not([data-gq-adblock="0"]) ytd-reel-video-renderer:has(ytd-ad-slot-renderer),
+html:not([data-gq-adblock="0"]) tp-yt-paper-dialog:has(ytd-enforcement-message-view-model) {
+  display: none !important;
+}
+
+/* ---------- Universal Web Ad Containers & Networks ---------- */
+html:not([data-gq-adblock="0"]) ins.adsbygoogle,
+html:not([data-gq-adblock="0"]) [id^="google_ads_iframe"],
+html:not([data-gq-adblock="0"]) [id^="div-gpt-ad"],
+html:not([data-gq-adblock="0"]) [id^="taboola-"],
+html:not([data-gq-adblock="0"]) .taboola-widget,
+html:not([data-gq-adblock="0"]) .trc_related_container,
+html:not([data-gq-adblock="0"]) .OUTBRAIN,
+html:not([data-gq-adblock="0"]) [data-widget-id*="outbrain"],
+html:not([data-gq-adblock="0"]) [data-ob-template],
+html:not([data-gq-adblock="0"]) amp-ad,
+html:not([data-gq-adblock="0"]) amp-auto-ads,
+html:not([data-gq-adblock="0"]) amp-sticky-ad,
+html:not([data-gq-adblock="0"]) [data-ad-slot],
+html:not([data-gq-adblock="0"]) [data-ad-client],
+html:not([data-gq-adblock="0"]) [data-google-query-id],
+html:not([data-gq-adblock="0"]) [aria-label="Advertisement"],
+html:not([data-gq-adblock="0"]) [aria-label="Advertisements"],
+html:not([data-gq-adblock="0"]) [aria-label="Sponsored Content"],
+html:not([data-gq-adblock="0"]) iframe[src*="doubleclick.net"],
+html:not([data-gq-adblock="0"]) iframe[src*="googlesyndication.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="googleadservices.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="adnxs.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="criteo.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="criteo.net"],
+html:not([data-gq-adblock="0"]) iframe[src*="taboola.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="outbrain.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="amazon-adsystem.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="rubiconproject.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="pubmatic.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="openx.net"],
+html:not([data-gq-adblock="0"]) iframe[src*="mgid.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="revcontent.com"],
+html:not([data-gq-adblock="0"]) iframe[src*="adsterra."],
+html:not([data-gq-adblock="0"]) iframe[src*="propellerads."],
+html:not([data-gq-adblock="0"]) iframe[src*="exoclick."],
+html:not([data-gq-adblock="0"]) iframe[src*="popads."],
+html:not([data-gq-adblock="0"]) .ad-leaderboard,
+html:not([data-gq-adblock="0"]) .ad-skyscraper,
+html:not([data-gq-adblock="0"]) .ad-banner-wrap,
+html:not([data-gq-adblock="0"]) .gpt-ad,
+html:not([data-gq-adblock="0"]) .dfp-ad,
+html:not([data-gq-adblock="0"]) .sponsored-ad,
+html:not([data-gq-adblock="0"]) [data-gq-ad-hidden="1"] {
+  display: none !important;
+  visibility: hidden !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
