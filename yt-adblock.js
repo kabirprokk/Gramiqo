@@ -12,6 +12,13 @@
 
   const AD_RENDERER_KEYS = new Set([
     "adSlotRenderer",
+    "adPlacementRenderer",
+    "adBreakRenderer",
+    "adBreakServiceRenderer",
+    "adInfoRenderer",
+    "adAttributionRenderer",
+    "instreamVideoAdRenderer",
+    "instreamAdRenderer",
     "promotedSparklesWebRenderer",
     "promotedSparklesTextSearchRenderer",
     "inFeedAdLayoutRenderer",
@@ -25,14 +32,16 @@
     "compactPromotedVideoRenderer",
     "playerLegacyDesktopWatchAdsRenderer",
     "linearAdSequenceRenderer",
-    "instreamVideoAdRenderer",
-    "adBreakServiceRenderer",
     "primetimePromoRenderer",
     "mealbarPromoRenderer",
     "merchShelfRenderer",
     "offerModuleRenderer",
     "productCarouselRenderer",
+    "textAdRenderer",
+    "shoppingAdRenderer",
+    "carouselAdRenderer",
     "singleColumnWatchNextResultsRenderer",
+    "watchNextAdSlotRenderer",
   ]);
 
   // Quick substring gate so we only deep-strip JSON that actually contains ads.
@@ -79,7 +88,10 @@
     if ("adBreakHeartbeatParams" in obj) delete obj.adBreakHeartbeatParams;
     if ("adBreakParams" in obj) delete obj.adBreakParams;
     for (const key of Object.keys(obj)) {
-      if (AD_RENDERER_KEYS.has(key)) { delete obj[key]; continue; }
+      const kl = key.toLowerCase();
+      if (AD_RENDERER_KEYS.has(key) || kl.includes("adbreak") || kl.includes("adplacement") || kl.includes("adslot") || kl === "playerads" || kl === "adplacements") {
+        delete obj[key]; continue;
+      }
       const val = obj[key];
       if (val && typeof val === "object") {
         if (key === "streamingData" || key === "storyboards" || key === "captions") continue;
@@ -112,8 +124,11 @@
     const origParse = JSON.parse;
     JSON.parse = function (text, reviver) {
       const parsed = origParse.call(this, text, reviver);
-      if (isEnabled() && parsed && typeof parsed === "object" && hasAdMarker(typeof text === "string" ? text : "")) {
-        try { stripAdsDeep(parsed); } catch {}
+      if (isEnabled() && parsed && typeof parsed === "object") {
+        const txt = typeof text === "string" ? text : "";
+        if (hasAdMarker(txt) || txt.includes('"playerResponse"') || txt.includes('"adPlacements"')) {
+          try { stripAdsDeep(parsed); } catch {}
+        }
       }
       return parsed;
     };
