@@ -367,11 +367,14 @@ async function resolveYouTube(videoId) {
         .filter((f) => f?.url && String(f.mimeType || "").startsWith("video/mp4"))
         .sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bitrate || 0) - (a.bitrate || 0))[0];
       if (bestAdaptiveVid && (!bestProg || (bestAdaptiveVid.height || 0) > (bestProg.height || 0))) {
+        // Adaptive renditions carry NO audio. Label it honestly and flag it so the
+        // UI never presents a silent video track as a finished MP4.
         medias.unshift({
           url: bestAdaptiveVid.url,
           kind: "video",
-          quality: `${bestAdaptiveVid.height || 1080}p MP4 (Video track)`,
+          quality: `${bestAdaptiveVid.height || 1080}p MP4 (video only — no audio)`,
           width: bestAdaptiveVid.height || 1080,
+          videoOnly: true,
         });
       }
 
@@ -391,6 +394,7 @@ async function resolveYouTube(videoId) {
             title: String(vd.title || "YouTube Video").slice(0, 140),
             author: String(vd.author || ""),
             thumbnail: `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`,
+            hasAudio: Boolean(bestProg || bestAudio),
             medias,
           },
         };

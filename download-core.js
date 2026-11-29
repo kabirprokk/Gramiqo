@@ -1,12 +1,16 @@
-/* Gramiqo v2.0.6 — download-core.js
+/* Gramiqo v3.4.0 — download-core.js
    True Original-Quality (1080p+) MP4 + 320kbps MP3 Engine.
-   Fixes low-res fallback issues:
-     - Never fakes 1080p on low-res startup webRequest chunks
-     - Extracts FULL 1080p video_dash_manifest XML from GraphQL, React Fiber,
-       /api/v1/media/{id}/info/, /p/{code}/?__a=1&__d=dis, AND /reel/{code}/ SSR HTML
-     - Picks highest true resolution + highest bitrate (1080p+ H.264/VP9/AV1)
-     - Losslessly muxes 1080p DASH video + full-bitrate AAC audio via vendor/mp4-muxer.min.js
-     - Zero-risk silent fallback to highest-res progressive MP4 if muxing ever fails
+   Two resolution paths:
+     1. Local Gramiqo Helper (127.0.0.1:8765) when running — yt-dlp + EJS/Node
+        signature solving, curl_cffi impersonation, lossless DASH mux, 8 parallel
+        fragments, 4 concurrent jobs. Fastest and always true 1080p.
+     2. In-browser engine (below) when the helper is not running:
+        - Never fakes 1080p on low-res startup webRequest chunks
+        - Extracts FULL 1080p video_dash_manifest XML from GraphQL, React Fiber,
+          /api/v1/media/{id}/info/, /p/{code}/?__a=1&__d=dis, AND /reel/{code}/ SSR HTML
+        - Picks highest true resolution + highest bitrate (1080p+ H.264/VP9/AV1)
+        - Losslessly muxes 1080p DASH video + full-bitrate AAC audio via vendor/mp4-muxer.min.js
+        - Zero-risk silent fallback to highest-res progressive MP4 if muxing ever fails
 */
 (() => {
   "use strict";
@@ -443,6 +447,7 @@
       dashVideoWidth: Math.max(x.dashVideoWidth || 0, y.dashVideoWidth || 0),
       dashVideoBw: yDashBetter ? (y.dashVideoBw || 0) : (x.dashVideoBw || 0),
       audioUrl: x.audioUrl || y.audioUrl || x.dashAudioUrl || y.dashAudioUrl || "",
+      dashVideoBytes: Math.max(x.dashVideoBytes || 0, y.dashVideoBytes || 0),
       via: x.via || y.via || "",
     };
   }
@@ -521,7 +526,10 @@
           width: mem.progressiveWidth || 0,
           dashVideoUrl: mem.dashVideoUrl || "",
           dashVideoWidth: mem.dashVideoWidth || 0, // REAL decoded resolution only!
-          dashVideoBw: mem.dashVideoBytes || 0,
+          // webRequest capture reports BYTES, never bandwidth. Keeping them apart
+          // stops a byte count from satisfying the >= 1.8 Mbps gate below.
+          dashVideoBw: 0,
+          dashVideoBytes: mem.dashVideoBytes || 0,
           audioUrl: mem.audioUrl || "",
           via: "network",
         });
@@ -651,9 +659,118 @@
 
   /* ---------------- Optional Local Bridge & Site Handoff ---------------- */
 
-  async function tryLocalBridge() {
-    // Disabled in content scripts to avoid Chrome mixed-content errors on https:// pages
-    return null;
+  /* ---------------- Local Gramiqo Helper bridge ---------------- */
+
+  const HELPER_FILE_BASE = "http://127.0.0.1:8765/file/";
+  let helperCache = { at: 0, value: null };
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // Respect the popup's "Local HD Helper" toggle without re-reading storage on
+  // every single download attempt.
+  let helperPref = { at: 0, value: true };
+  async function helperEnabled() {
+    const now = Date.now();
+    if (now - helperPref.at < 20000) return helperPref.value;
+    let value = true;
+    try {
+      const s = await chrome.storage.sync.get({ useHelper: true });
+      value = s.useHelper !== false;
+    } catch {
+      value = true;
+    }
+    helperPref = { at: now, value };
+    return value;
+  }
+
+  async function helperStatus(force = false) {
+    const now = Date.now();
+    if (!force && helperCache.value !== null && now - helperCache.at < 20000) {
+      return helperCache.value;
+    }
+    const res = await sendBg({ type: "GRAMI_HELPER_STATUS", force }, 1500);
+    helperCache = { at: now, value: res?.ok ? res.status : null };
+    return helperCache.value;
+  }
+
+  async function waitHelperJob(id, onStage) {
+    const deadline = Date.now() + 10 * 60 * 1000;
+    let lastLabel = "";
+    while (Date.now() < deadline) {
+      const job = await sendBg({ type: "GRAMI_HELPER_JOB", id }, 15000);
+      if (!job) return { ok: false, error: "helper-lost" };
+      if (job.state === "done") return { ok: true, id };
+      if (job.state === "error") return { ok: false, error: job.error || "helper-error" };
+      if (job.state === "cancelled") return { ok: false, error: "cancelled" };
+
+      const pct = Math.round(Number(job.pct) || 0);
+      const label =
+        job.stage === "muxing"
+          ? `Muxing ${pct}%`
+          : job.stage === "audio"
+          ? `Audio ${pct}%`
+          : job.stage === "resolving"
+          ? "HD stream…"
+          : `HD ${pct}%`;
+      if (label !== lastLabel) {
+        lastLabel = label;
+        onStage?.("saving", label);
+      }
+      await sleep(600);
+    }
+    return { ok: false, error: "helper-timeout" };
+  }
+
+  /**
+   * Try the local helper first. Returns null when it is not running (caller then
+   * falls back to the in-browser engine), or `{ saved, ext }` on success.
+   */
+  async function tryLocalBridge(pageUrl, filename, format = "mp4", opts = {}) {
+    if (!(await helperEnabled())) return null;
+    const status = await helperStatus();
+    if (!status) return null;
+
+    const started = await sendBg(
+      {
+        type: "GRAMI_HELPER_START",
+        url: pageUrl,
+        format,
+        start: Number.isFinite(opts.start) ? opts.start : undefined,
+        end: Number.isFinite(opts.end) ? opts.end : undefined,
+      },
+      30000
+    );
+    if (!started?.ok || !started.id) return null;
+
+    const finished = await waitHelperJob(started.id, opts.onStage);
+    if (!finished.ok) {
+      sendBg({ type: "GRAMI_HELPER_CANCEL", id: started.id }, 4000);
+      return null;
+    }
+
+    // No ffmpeg on the helper => it ships the original audio container, not a fake .mp3
+    const ext = format === "mp3" && status.ffmpeg === false ? "m4a" : format;
+    const finalName =
+      ext === format ? filename : String(filename || "gramiqo-audio.mp3").replace(/\.mp3$/i, ".m4a");
+
+    const fileUrl = HELPER_FILE_BASE + encodeURIComponent(started.id);
+    const saved = await sendBg({ type: "GRAMI_DOWNLOAD", url: fileUrl, filename: finalName }, 20000);
+    if (saved?.ok) {
+      // Only delete once Chrome confirms the file is fully written — the helper
+      // streams from its temp dir, so an early DELETE would truncate the download.
+      if (saved.complete) sendBg({ type: "GRAMI_HELPER_CANCEL", id: started.id }, 4000);
+      return { saved: true, ext, id: started.id, via: "helper" };
+    }
+
+    // Chrome refused the loopback download -> pull bytes and save via Blob.
+    try {
+      const buf = await fetchMediaBytes(fileUrl);
+      const mime = ext === "mp3" ? "audio/mpeg" : ext === "m4a" ? "audio/mp4" : "video/mp4";
+      triggerBlobDownload(new Blob([buf], { type: mime }), finalName);
+      return { saved: true, ext, id: started.id, via: "helper-blob" };
+    } catch {
+      return null;
+    }
   }
 
   let lastSiteOpen = 0;
@@ -698,11 +815,11 @@
     const resTag = targetRes >= 1080 ? "1080p-" : targetRes >= 720 ? "720p-" : "";
     const fname = sanitizeName(`gramiqo-${resTag}${tag}.mp4`, "mp4");
 
-    // 1. Optional local yt-dlp bridge (native OG quality if running)
-    const bridged = await tryLocalBridge(pageUrl, fname, "mp4");
+    // 1. Local Gramiqo Helper — true 1080p, lossless mux, 8 parallel fragments
+    const bridged = await tryLocalBridge(pageUrl, fname, "mp4", { onStage });
     if (bridged?.saved) {
       onStage?.("done", "Saved");
-      return { ok: true, via: "bridge", resolution: targetRes };
+      return { ok: true, via: bridged.via, resolution: targetRes || 0 };
     }
 
     // 2. TRUE 1080p LOSSLESS DASH MUX PATH (with automatic zero-risk fallback!)
@@ -752,10 +869,10 @@
     const pageUrl = resolved.code ? pageUrlForShortcode(resolved.code) : String(hintLink || location.href);
     const fname = sanitizeName(`gramiqo-audio-${tag}.mp3`, "mp3");
 
-    const bridged = await tryLocalBridge(pageUrl, fname, "mp3");
+    const bridged = await tryLocalBridge(pageUrl, fname, "mp3", { onStage });
     if (bridged?.saved) {
-      onStage?.("done", "MP3 Saved");
-      return { ok: true, via: "bridge" };
+      onStage?.("done", bridged.ext === "m4a" ? "Audio Saved" : "MP3 Saved");
+      return { ok: true, via: bridged.via, ext: bridged.ext };
     }
 
     const sourceUrl = resolved.audioUrl || resolved.videoUrl || resolved.url;

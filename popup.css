@@ -1,4 +1,4 @@
-/* Gramiqo v2.0 — popup.css
+/* Gramiqo v3.4.0 — popup.css
    Warm Dark default (matching website) with clean light-mode support. */
 
 :root {
@@ -194,6 +194,11 @@ h1 {
   border-radius: 50%;
   background: #4cc38a;
   flex: 0 0 auto;
+}
+
+.dot.off {
+  background: var(--muted);
+  opacity: 0.55;
 }
 
 .actions {

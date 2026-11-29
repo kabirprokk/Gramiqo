@@ -100,11 +100,16 @@ export function WebDownloader({ standalone = false, initialParams = {} }) {
         type: "ok",
         text: data.type === "video" ? "Original MP4 ready" : "Original media ready",
       });
-      if (autoSave && data.medias?.[0]?.url) {
-        const ext = data.type === "video" ? ".mp4" : ".jpg";
-        setTimeout(() => {
-          saveMediaFile(data.medias[0].url, customName || `gramiqo-${Date.now()}${ext}`, 0);
-        }, 300);
+      if (autoSave) {
+        // Never auto-save a silent DASH track — prefer a muxed/progressive file.
+        const pick =
+          (data.medias || []).find((m) => m?.url && !m.videoOnly) || data.medias?.[0];
+        if (pick?.url) {
+          const ext = data.type === "video" ? ".mp4" : ".jpg";
+          setTimeout(() => {
+            saveMediaFile(pick.url, customName || `gramiqo-${Date.now()}${ext}`, 0);
+          }, 300);
+        }
       }
     } catch {
       setStatus({ type: "err", text: "Request failed — try again" });
@@ -237,6 +242,8 @@ export function WebDownloader({ standalone = false, initialParams = {} }) {
                     <div className="font-mono text-[12px] text-[#8a847a] tabular-nums">
                       {m.kind === "audio"
                         ? "Best bitrate audio"
+                        : m.videoOnly
+                        ? "Silent track — use the extension or helper to mux"
                         : m.width
                         ? `${m.width}px original`
                         : "Original file"}

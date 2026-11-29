@@ -1,4 +1,4 @@
-/* Gramiqo v2.0.3 — page-tap.js (MAIN world, document_start)
+/* Gramiqo v3.4.0 — page-tap.js (MAIN world, document_start)
    Passively captures Instagram's full-quality `video_versions` AND 1080p
    `video_dash_manifest` streams + media IDs from:
      1. Initial SSR <script type="application/json"> payloads

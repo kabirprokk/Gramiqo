@@ -3,7 +3,6 @@
   "buildCommand": "cd website && npm run build",
   "outputDirectory": "website/dist",
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/$1" },
     { "source": "/d.html", "destination": "/index.html" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]

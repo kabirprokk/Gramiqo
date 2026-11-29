@@ -1,4 +1,4 @@
-/* Gramiqo v3.2.0 — yt-adblock.js (MAIN world on *://*.youtube.com/*, document_start)
+/* Gramiqo v3.4.0 — yt-adblock.js (MAIN world on *://*.youtube.com/*, document_start)
    Pre-strips YouTube adPlacements, playerAds, adSlots, and promoted feed cards
    directly from player/browse/next JSON responses before ads ever load.
    Respects live toggle via document.documentElement.dataset.gqAdblock.

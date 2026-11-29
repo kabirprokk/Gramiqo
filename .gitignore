@@ -6,3 +6,6 @@ website/node_modules/
 website/dist/
 .vercel/
 __pycache__/
+*.pyc
+helper/cookies.txt
+_metadata/

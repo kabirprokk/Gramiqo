@@ -18,7 +18,7 @@
         <p>Instagram &amp; YouTube tools</p>
       </div>
     </div>
-    <span class="ver" id="gqVer">v3.2.0</span>
+    <span class="ver" id="gqVer">v3.4.0</span>
   </header>
 
   <main class="card">
@@ -87,7 +87,27 @@
         <span class="track"></span>
       </span>
     </label>
+
+    <label class="row">
+      <div class="copy">
+        <span class="title">Local HD Helper</span>
+        <span class="sub">yt-dlp + ffmpeg · true 1080p, much faster</span>
+      </div>
+      <span class="switch">
+        <input type="checkbox" id="useHelper" />
+        <span class="track"></span>
+      </span>
+    </label>
   </main>
+
+  <div class="badge-row" id="gqHelperRow">
+    <span class="dot off" id="gqHelperDot"></span>
+    <span id="gqHelperText">Checking local helper…</span>
+  </div>
+
+  <div class="badge-row" id="gqHelperInstallRow" style="display:none">
+    <button type="button" id="gqInstallHelper" class="btn ghost" style="width:100%;margin-top:4px">Install Local HD Helper (one-time)</button>
+  </div>
 
   <div class="badge-row">
     <span class="dot"></span>

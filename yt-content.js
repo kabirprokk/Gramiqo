@@ -1,7 +1,10 @@
-/* Gramiqo v3.0.0 — yt-content.js
+/* Gramiqo v3.4.0 — yt-content.js
    Clean, minimal YouTube Full-Quality MP4 + 320kbps MP3 Downloader with
    a tactile 2-handle draggable trim bar (choose any exact segment to download).
    Works on both YouTube Watch pages (/watch?v=...) and YouTube Shorts (/shorts/...).
+
+   Tier order: local Gramiqo Helper (yt-dlp + EJS/Node n-sig solving, lossless DASH
+   mux, 8 parallel fragments) -> player MSE RAM -> direct DASH pairs -> HLS -> auto-buffer.
 */
 (() => {
   "use strict";
@@ -9,7 +12,7 @@
   const ic = (name, size) =>
     window.GramiqoIcons ? window.GramiqoIcons.svg(name, size || 14) : "";
 
-  const DEFAULTS = { ytEnabled: true, showMp3: true };
+  const DEFAULTS = { ytEnabled: true, showMp3: true, useHelper: true };
 
   let settings = { ...DEFAULTS };
   let currentVid = "";
@@ -835,6 +838,82 @@
     }
   }
 
+  /* ---------------- Local Gramiqo Helper (fastest, true 1080p) ---------------- */
+
+  const HELPER_FILE_BASE = "http://127.0.0.1:8765/file/";
+  let helperCache = { at: 0, value: null };
+
+  async function helperStatus() {
+    const now = Date.now();
+    if (helperCache.value !== null && now - helperCache.at < 20000) return helperCache.value;
+    const res = await sendBg({ type: "GRAMI_HELPER_STATUS" }, 2500);
+    helperCache = { at: now, value: res?.ok ? res.status : null };
+    return helperCache.value;
+  }
+
+  /**
+   * Hand the whole job to the local helper: yt-dlp solves n-sig on Node, picks
+   * bestvideo[<=1080]+bestaudio, muxes losslessly, and streams the result back
+   * over 206 range so Chrome saves it normally.
+   */
+  async function tryHelperDownload(vid, fmt, startSec, endSec, setLabel, clipTag, title) {
+    if (settings.useHelper === false) return null;
+
+    const status = await helperStatus();
+    if (!status) return null;
+
+    const pageUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}`;
+    const started = await sendBg(
+      {
+        type: "GRAMI_HELPER_START",
+        url: pageUrl,
+        format: fmt,
+        start: Number.isFinite(startSec) ? startSec : undefined,
+        end: Number.isFinite(endSec) ? endSec : undefined,
+      },
+      30000
+    );
+    if (!started?.ok || !started.id) return null;
+
+    const deadline = Date.now() + 10 * 60 * 1000;
+    let lastLabel = "";
+    let state = "";
+    while (Date.now() < deadline) {
+      const job = await sendBg({ type: "GRAMI_HELPER_JOB", id: started.id }, 15000);
+      if (!job) break;
+      if (job.state === "done") {
+        state = "done";
+        break;
+      }
+      if (job.state === "error" || job.state === "cancelled") {
+        state = "error";
+        break;
+      }
+      const pct = Math.round(Number(job.pct) || 0);
+      const label =
+        job.stage === "muxing" ? `Mux ${pct}%` : job.stage === "audio" ? `320k ${pct}%` : `HD ${pct}%`;
+      if (label !== lastLabel) {
+        lastLabel = label;
+        setLabel(label);
+      }
+      await new Promise((r) => setTimeout(r, 600));
+    }
+
+    if (state !== "done") {
+      sendBg({ type: "GRAMI_HELPER_CANCEL", id: started.id }, 4000);
+      return null;
+    }
+
+    const ext = fmt === "mp3" && status.ffmpeg === false ? "m4a" : fmt;
+    const fname = cleanFilename(title || vid, `${fmt === "mp3" ? "-320k" : ""}${clipTag}`, ext);
+    const fileUrl = HELPER_FILE_BASE + encodeURIComponent(started.id);
+    const saved = await sendBg({ type: "GRAMI_DOWNLOAD", url: fileUrl, filename: fname }, 20000);
+    if (!saved?.ok) return null;
+    // Chrome confirmed the bytes are on disk — now it is safe to drop the temp copy.
+    if (saved.complete) sendBg({ type: "GRAMI_HELPER_CANCEL", id: started.id }, 4000);
+    return { saved: true, ext };
+  }
+
   /* ---------------- Master YouTube Full-Quality & Trimmed Download ---------------- */
 
   async function runYouTubeDownload(fmt, btn) {
@@ -860,6 +939,34 @@
 
     try {
       setLabel("Finding…");
+
+      // TIER 0: Local Gramiqo Helper — yt-dlp solves n-sig on Node, then muxes the
+      // true 1080p DASH pair losslessly with 8 parallel fragments. When it is
+      // running this beats every in-browser tier below, so try it first.
+      const helper = await tryHelperDownload(
+        vid,
+        fmt,
+        trimmed ? trimStart : null,
+        trimmed ? trimEnd : null,
+        setLabel,
+        clipTag,
+        title
+      );
+      if (helper?.saved) {
+        setLabel(helper.ext === "m4a" ? "Audio ✓" : trimmed ? "Clip ✓" : "✓", "is-done");
+        toast(
+          fmt === "mp3"
+            ? helper.ext === "m4a"
+              ? "Saved audio (.m4a)"
+              : trimmed
+              ? "Saved trimmed 320kbps MP3"
+              : "Saved 320kbps MP3"
+            : trimmed
+            ? "Saved trimmed MP4 clip"
+            : "Saved MP4 (best available)"
+        );
+        return;
+      }
 
       const mux = window.GramiqoMux?.muxMp4Tracks;
       const muxHls = window.GramiqoMux?.muxHlsClip;
@@ -961,6 +1068,28 @@
       }
 
       if (fmt === "mp4") {
+        // FAST PATH (no helper): for full (non-trimmed) downloads, grab the best
+        // progressive single file directly via the browser — instant, no muxing,
+        // no auto-buffer. Trimmed clips still need the mux tiers below.
+        if (!trimmed && progressives.length) {
+          const bestProg = progressives
+            .filter((p) => p?.url)
+            .sort((a, b) => (b.res || 0) - (a.res || 0))[0];
+          if (bestProg?.url) {
+            try {
+              setLabel("Saving…");
+              const fname = cleanFilename(finalTitle, "", "mp4");
+              const saved = await sendBg({ type: "GRAMI_DOWNLOAD", url: bestProg.url, filename: fname }, 30000);
+              if (saved?.ok) {
+                setLabel((bestProg.res >= 1080 ? "1080p" : bestProg.res >= 720 ? "720p" : "HD") + " ✓", "is-done");
+                toast("Saved MP4 (fast mode — install Local HD Helper for guaranteed 1080p)");
+                return;
+              }
+            } catch (err) {
+              console.warn("[Gramiqo YT] fast progressive failed:", err);
+            }
+          }
+        }
         // TIER A: Probe ALL direct 1080p/4K pairs in PARALLEL (~200ms total!)
         if (typeof mux === "function" && directPairs.length) {
           const probeResults = await Promise.all(

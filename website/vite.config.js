@@ -30,10 +30,10 @@ const EXT_ITEMS = [
   "yt-content.js",
   "yt-content.css",
   "yt-tap.js",
-  "ytdlp-server.py",
   "rules",
   "icons",
   "vendor",
+  "helper",
 ];
 
 // Standard CRC32 table for pure-Node cross-platform ZIP creation (Windows + Vercel Linux)
@@ -49,16 +49,23 @@ function crc32(buf) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+const SKIP_DIRS = new Set(["__pycache__", "node_modules", ".git"]);
+const SKIP_FILES = /(^|\/)(\.DS_Store|Thumbs\.db)$|\.py[co]$/i;
+
 function collectFiles(rootDir, items) {
   const out = [];
   const walk = (abs, rel) => {
     const st = fs.statSync(abs);
     if (st.isDirectory()) {
       for (const entry of fs.readdirSync(abs).sort()) {
+        if (SKIP_DIRS.has(entry)) continue;
         walk(path.join(abs, entry), rel ? `${rel}/${entry}` : entry);
       }
     } else if (st.isFile()) {
-      out.push({ abs, rel: rel.replace(/\\/g, "/") });
+      const relPath = rel.replace(/\\/g, "/");
+      // Never ship bytecode or OS junk inside the published extension ZIP.
+      if (SKIP_FILES.test(relPath)) return;
+      out.push({ abs, rel: relPath });
     }
   };
   for (const item of items) {
@@ -138,9 +145,9 @@ function buildZipBuffer(files) {
 
 function readManifestVersion() {
   try {
-    return JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8")).version || "3.2.0";
+    return JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8")).version || "3.4.0";
   } catch {
-    return "3.2.0";
+    return "3.4.0";
   }
 }
 
@@ -184,6 +191,15 @@ export default defineConfig(() => {
     build: {
       outDir: "dist",
       emptyOutDir: true,
+    },
+    // `npm run dev` has no serverless functions — proxy /api to production.
+    server: {
+      proxy: {
+        "/api": {
+          target: "https://gramiqo.vercel.app",
+          changeOrigin: true,
+        },
+      },
     },
   };
 });

@@ -1,4 +1,4 @@
-// Gramiqo v3.2.0 — popup.js
+// Gramiqo v3.4.0 — popup.js
 const DEFAULTS = {
   adblockEnabled: true,
   downloadBtn: true,
@@ -6,6 +6,7 @@ const DEFAULTS = {
   videoScrubber: true,
   videoSearch: true,
   ytEnabled: true,
+  useHelper: true,
 };
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -38,4 +39,64 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("openWeb")?.addEventListener("click", () => {
     chrome.tabs.create({ url: "https://gramiqo.vercel.app/d.html" });
   });
+
+  paintHelperStatus();
+
+  const installBtn = document.getElementById("gqInstallHelper");
+  if (installBtn) {
+    installBtn.addEventListener("click", () => {
+      try {
+        chrome.downloads.download(
+          {
+            url: chrome.runtime.getURL("helper/Setup-Gramiqo-Helper.bat"),
+            filename: "Gramiqo-Helper-Setup.bat",
+            saveAs: false,
+            conflictAction: "uniquify",
+          },
+          (id) => {
+            if (id == null) {
+              alert(
+                "Could not download the helper installer. Please run helper/Setup-Gramiqo-Helper.bat from the extension folder."
+              );
+            }
+          }
+        );
+      } catch {
+        alert("Could not download the helper installer.");
+      }
+    });
+  }
 });
+
+function paintHelperStatus() {
+  const dot = document.getElementById("gqHelperDot");
+  const txt = document.getElementById("gqHelperText");
+  if (!dot || !txt) return;
+
+  const paint = (status) => {
+    if (status?.ok) {
+      dot.classList.remove("off");
+      const bits = [];
+      if (status.ytdlp) bits.push(`yt-dlp ${status.ytdlp}`);
+      bits.push(status.ffmpeg ? "ffmpeg ✓" : "ffmpeg ✗");
+      bits.push(status.curl_cffi ? "curl_cffi ✓" : "curl_cffi ✗");
+      txt.textContent = `Helper online · ${bits.join(" · ")}`;
+      const row = document.getElementById("gqHelperInstallRow");
+      if (row) row.style.display = "none";
+    } else {
+      dot.classList.add("off");
+      txt.textContent = "Helper offline — in-browser engine active";
+      const row = document.getElementById("gqHelperInstallRow");
+      if (row) row.style.display = "";
+    }
+  };
+
+  try {
+    chrome.runtime.sendMessage({ type: "GRAMI_HELPER_STATUS", force: true }, (res) => {
+      if (chrome.runtime.lastError) return paint(null);
+      paint(res?.status || null);
+    });
+  } catch {
+    paint(null);
+  }
+}

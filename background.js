@@ -1,5 +1,8 @@
-// Gramiqo v2.0.6 — background.js
+// Gramiqo v3.4.0 — background.js
 // MV3 service worker:
+//  - Local Gramiqo Helper bridge (127.0.0.1:8765): yt-dlp + EJS/Node signature
+//    solving, curl_cffi TLS impersonation, lossless ffmpeg DASH mux, 320k MP3,
+//    8 parallel fragments, 4 concurrent jobs, HTTP 206 range streaming.
 //  - Smart per-tab webRequest capture: decodes Instagram `efg` tag, reads exact
 //    total file size from `Content-Range` / `Content-Length`, and strips
 //    `bytestart`/`byteend` so the HIGHEST-QUALITY 1080p stream ALWAYS wins
@@ -10,6 +13,13 @@
 const MEDIA_TTL_MS = 180 * 1000;
 const mediaByTab = new Map(); // tabId -> [{ url, at, rank, res, bytes, kind, tag }]
 const ytMediaByTab = new Map(); // tabId -> [{ url, at, itag, res, kind, mime, bytes }]
+
+/* ---------------- Local Gramiqo Helper (optional, huge speed/quality win) ---------------- */
+
+const HELPER_BASE = "http://127.0.0.1:8765";
+const HELPER_HEALTH_TTL_MS = 20 * 1000;
+const helperHealth = { at: 0, value: null };
+
 
 // YouTube itag quality & codec map
 const YT_ITAGS = {
@@ -41,11 +51,105 @@ const YT_ITAGS = {
   139: { kind: "audio", res: 0, rank: 150, mime: "audio/mp4" },
 };
 
+/* ---------------- Helper client ---------------- */
+
+async function helperFetch(pathname, init = {}, timeoutMs = 12000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(HELPER_BASE + pathname, {
+      ...init,
+      signal: ctrl.signal,
+      cache: "no-store",
+    });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    return { ok: res.ok, status: res.status, json, error: res.ok ? "" : `HTTP ${res.status}` };
+  } catch (err) {
+    return { ok: false, status: 0, json: null, error: String(err?.message || err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function helperStatus(force = false) {
+  const now = Date.now();
+  if (!force && helperHealth.value && now - helperHealth.at < HELPER_HEALTH_TTL_MS) {
+    return helperHealth.value;
+  }
+  const res = await helperFetch("/health", {}, 1200);
+  const value = res.ok && res.json?.ok ? res.json : null;
+  helperHealth.value = value;
+  helperHealth.at = now;
+  return value;
+}
+
+/** Netscape-style cookie export so yt-dlp can open login-gated posts. */
+async function helperCookies(url) {
+  try {
+    if (!chrome.cookies?.getAll) return [];
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+    const targets = new Set([host]);
+    const parts = host.split(".");
+    if (parts.length > 2) targets.add(parts.slice(-2).join("."));
+    const out = [];
+    const seen = new Set();
+    for (const domain of targets) {
+      const list = await chrome.cookies.getAll({ domain });
+      for (const c of list || []) {
+        const key = `${c.domain}\t${c.name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          domain: c.domain,
+          path: c.path,
+          secure: c.secure,
+          expirationDate: c.expirationDate,
+          name: c.name,
+          value: c.value,
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function helperStart(opts) {
+  const url = String(opts?.url || "");
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: "bad-url" };
+
+  const body = { url, format: opts?.format === "mp3" ? "mp3" : "mp4" };
+  if (Number.isFinite(opts?.start)) body.start = Number(opts.start);
+  if (Number.isFinite(opts?.end)) body.end = Number(opts.end);
+
+  const cookies = await helperCookies(url);
+  if (cookies.length) body.cookies = cookies;
+
+  const res = await helperFetch(
+    "/job",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Gramiqo": "1" },
+      body: JSON.stringify(body),
+    },
+    25000
+  );
+  if (!res.ok || !res.json?.id) return { ok: false, error: res.json?.error || res.error };
+  return { ok: true, id: res.json.id };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return false;
 
   if (msg.type === "GRAMI_PING") {
-    sendResponse({ ok: true, ver: chrome.runtime.getManifest?.()?.version || "3.3.0" });
+    sendResponse({ ok: true, ver: chrome.runtime.getManifest?.()?.version || "3.4.0" });
     return false;
   }
 
@@ -167,6 +271,45 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  /* ---- Local Gramiqo Helper bridge ---- */
+
+  if (msg.type === "GRAMI_HELPER_STATUS") {
+    helperStatus(Boolean(msg.force)).then(
+      (status) => sendResponse({ ok: Boolean(status), status }),
+      () => sendResponse({ ok: false, status: null })
+    );
+    return true;
+  }
+
+  if (msg.type === "GRAMI_HELPER_START") {
+    helperStart(msg).then(
+      (res) => sendResponse(res),
+      (err) => sendResponse({ ok: false, error: String(err?.message || err) })
+    );
+    return true;
+  }
+
+  if (msg.type === "GRAMI_HELPER_JOB") {
+    helperFetch(`/job/${encodeURIComponent(String(msg.id || ""))}`, {
+      headers: { "X-Gramiqo": "1" },
+    }).then(
+      (res) => sendResponse({ ok: res.ok, ...(res.json || {}), error: res.json?.error || res.error }),
+      (err) => sendResponse({ ok: false, error: String(err?.message || err) })
+    );
+    return true;
+  }
+
+  if (msg.type === "GRAMI_HELPER_CANCEL") {
+    helperFetch(`/job/${encodeURIComponent(String(msg.id || ""))}`, {
+      method: "DELETE",
+      headers: { "X-Gramiqo": "1" },
+    }).then(
+      (res) => sendResponse({ ok: res.ok }),
+      () => sendResponse({ ok: false })
+    );
+    return true;
+  }
+
   return false;
 });
 
@@ -189,18 +332,22 @@ function verifiedDownload(rawUrl, rawFilename) {
         if (downloadId == null) return resolve({ ok: false, error: "no-download-id" });
 
         let settled = false;
+        let timer = null;
+
         const finish = (result) => {
           if (settled) return;
           settled = true;
-          clearTimeout(timer);
-          try { chrome.downloads.onChanged.removeListener(onChanged); } catch {}
+          if (timer) clearTimeout(timer);
+          try {
+            chrome.downloads.onChanged.removeListener(onChanged);
+          } catch {}
           resolve(result);
         };
 
         const onChanged = (delta) => {
           if (delta.id !== downloadId) return;
           if (delta.state?.current === "complete") {
-            finish({ ok: true, id: downloadId });
+            finish({ ok: true, complete: true, id: downloadId });
           } else if (delta.state?.current === "interrupted") {
             finish({ ok: false, error: delta.error?.current || "interrupted" });
           }
@@ -208,17 +355,26 @@ function verifiedDownload(rawUrl, rawFilename) {
 
         chrome.downloads.onChanged.addListener(onChanged);
 
-        const timer = setTimeout(() => {
+        // Honest settle: never claim completion that Chrome has not confirmed.
+        timer = setTimeout(() => {
           chrome.downloads.search({ id: downloadId }, (items) => {
             const item = items && items[0];
-            if (!item) return finish({ ok: true, id: downloadId });
+            if (!item) return finish({ ok: false, error: "download-vanished" });
             if (item.state === "interrupted") {
-              finish({ ok: false, error: item.error || "interrupted" });
-            } else {
-              finish({ ok: true, id: downloadId });
+              return finish({ ok: false, error: item.error || "interrupted" });
             }
+            if (item.state === "complete") {
+              return finish({ ok: true, complete: true, id: downloadId });
+            }
+            finish({
+              ok: true,
+              complete: false,
+              pending: true,
+              id: downloadId,
+              bytes: item.bytesReceived || 0,
+            });
           });
-        }, 3500);
+        }, 4000);
       })
       .catch((err) => {
         resolve({ ok: false, error: String(err?.message || err) });
@@ -271,7 +427,8 @@ async function fetchBufferAsBase64(rawUrl) {
     const ct = res.headers.get("content-type") || "";
     const buf = await res.arrayBuffer();
     if (!buf || buf.byteLength < 1024) return { ok: false, error: "empty" };
-    if (buf.byteLength > 100 * 1024 * 1024) return { ok: false, error: "too-large" };
+    // Base64 relay costs +33% memory in the worker — keep the ceiling honest.
+    if (buf.byteLength > 48 * 1024 * 1024) return { ok: false, error: "too-large" };
     return {
       ok: true,
       base64: arrayBufferToBase64(buf),

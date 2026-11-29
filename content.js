@@ -1,4 +1,4 @@
-/* Gramiqo v2.0.2 — content.js
+/* Gramiqo v3.4.0 — content.js
    Clean, strictly-deduplicated 1-click full-quality MP4 & MP3 buttons on
    every Instagram video (Reels, Feed videos, Explore modals, Stories) +
    1-click full-res Save on photo posts.
@@ -25,6 +25,7 @@
   let root = null;
   const activePills = new Map(); // mediaEl -> { el, type, busy }
   const activeScrubbers = new Map(); // videoEl -> { el, fill, buf, hoverBar, thumb, tip, dragging, ratio, width }
+  let lastTargetVideo = null; // sticky target so pills/scrubbers don't vanish mid-scroll
   let rafId = 0;
   let tickId = 0;
   let dirty = true;
@@ -192,8 +193,9 @@
 
       const visArea = width * height;
       const rawArea = raw.width * raw.height;
-      // Require at least 30% of the video/photo to actually be visible on screen
-      if (visArea / rawArea < 0.3) return null;
+      // Require at least 15% of the video/photo to actually be visible on screen
+      // (lowered so pills/scrubbers survive mid-scroll transitions instead of vanishing).
+      if (visArea / rawArea < 0.15) return null;
 
       return { left, top, right, bottom, width, height, rawTop: raw.top, rawRight: raw.right, visArea };
     } catch {
@@ -266,6 +268,7 @@
     const scopeRoot = topDialog || document;
 
     const rawCandidates = [];
+    const clippedCandidates = [];
 
     // 1. Collect genuinely visible, unblurred, unclipped <video> elements
     for (const v of scopeRoot.querySelectorAll("video")) {
@@ -273,20 +276,24 @@
       if (isElementHiddenOrBlurred(v)) continue;
       const rect = getClippedRect(v);
       if (!rect) continue;
-      // Hit-test the center of the visible rect so off-slide carousel videos behind sidebars/other slides are rejected
-      const midX = (rect.left + rect.right) / 2;
-      const midY = (rect.top + rect.bottom) / 2;
-      if (!isPointOwnedBy(v, midX, midY)) continue;
-
       // Prefer actively playing video on Reels/Stories
       const playBonus = !v.paused && v.readyState >= 2 ? 250000 : 0;
-      rawCandidates.push({
+      const entry = {
         el: v,
         type: "video",
         rect,
         score: centerScore(rect) + playBonus,
         container: v.closest("article") || topDialog || null,
-      });
+      };
+      clippedCandidates.push(entry);
+      // Hit-test the center of the visible rect so off-slide carousel videos behind sidebars/other slides are rejected
+      const midX = (rect.left + rect.right) / 2;
+      const midY = (rect.top + rect.bottom) / 2;
+      if (isPointOwnedBy(v, midX, midY)) rawCandidates.push(entry);
+    }
+    // Fallback: if the hit-test rejected everything (common mid-scroll), keep the clipped set
+    if (!rawCandidates.length && clippedCandidates.length) {
+      rawCandidates.push(...clippedCandidates);
     }
 
     // In single-focus views (/reels/, /reel/, /stories/, or modal dialog):
@@ -388,7 +395,8 @@
         for (const part of img.srcset.split(",")) {
           const [u, desc] = part.trim().split(/\s+/);
           if (!u || !u.startsWith("http")) continue;
-          const w = /^(\d+)w$/.test(desc || "") ? Number(RegExp.$1) : 0;
+          const wm = /^(\d+)w$/.exec(desc || "");
+          const w = wm ? Number(wm[1]) : 0;
           if (w >= bestW) {
             bestW = w;
             best = u;
@@ -505,7 +513,9 @@
     if (res?.ok) {
       toast(
         mode === "mp3"
-          ? "Saved 320kbps MP3"
+          ? res.ext === "m4a"
+            ? "Saved audio (.m4a)"
+            : "Saved 320kbps MP3"
           : mode === "mp4"
           ? (res.resolution >= 1080 ? "Saved 1080p MP4" : "Saved full-quality MP4")
           : "Saved full-res photo"
@@ -698,7 +708,16 @@
     }
 
     ensureRoot();
-    const targets = collectTargets();
+    let targets = collectTargets();
+    // Sticky fallback: if nothing qualified (common mid-scroll), keep the last
+    // active video's UI alive instead of making everything disappear.
+    if (!targets.length && lastTargetVideo && lastTargetVideo.isConnected) {
+      const r = getClippedRect(lastTargetVideo);
+      if (r) {
+        targets = [{ el: lastTargetVideo, type: "video", rect: r, score: 0, container: lastTargetVideo.closest("article") || null }];
+      }
+    }
+    if (targets.length && targets[0].type === "video") lastTargetVideo = targets[0].el;
     const alivePills = new Set();
     const aliveScrubbers = new Set();
     const isStory = /\/stories\//.test(location.pathname);
