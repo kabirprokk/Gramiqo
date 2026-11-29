@@ -71,16 +71,12 @@ export default function App() {
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
   const routeInfo = useMemo(() => {
-    const path = window.location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
+    const path = window.location.pathname.toLowerCase();
     const sp = new URLSearchParams(window.location.search);
     const isDownloaderRoute =
       path.endsWith("/d.html") || path === "/d" || path === "/downloader" || sp.has("mid") || sp.has("auto");
-    const isPrivacyRoute = path === "/privacy" || path === "/privacy-policy";
-    const isAboutRoute = path === "/about" || path === "/contact";
     return {
       isDownloaderRoute,
-      isPrivacyRoute,
-      isAboutRoute,
       params: {
         url: sp.get("url") || "",
         mid: sp.get("mid") || "",
@@ -103,135 +99,6 @@ export default function App() {
       setTimeout(() => setCopiedPath(false), 1800);
     });
   };
-
-  if (routeInfo.isPrivacyRoute) {
-    return (
-      <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex flex-col">
-        <header className="border-b border-[var(--line)] px-6">
-          <div className="mx-auto flex h-16 max-w-3xl items-center justify-between">
-            <a href="/" className="inline-flex items-center gap-2.5 text-[16px] font-medium">
-              <BrandMark size={26} />
-              <span>Gramiqo</span>
-            </a>
-            <a href="/" className="inline-flex items-center gap-2 text-[14px] text-[var(--ink-2)] hover:text-[var(--ink)]">
-              <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
-              <span>Back to overview</span>
-            </a>
-          </div>
-        </header>
-        <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-14 space-y-6 text-[15px] leading-[1.7] text-[var(--ink-2)]">
-          <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.02em] text-[var(--ink)]">
-            Privacy Policy
-          </h1>
-          <p>
-            Gramiqo is built to respect your privacy. The Gramiqo Chrome extension runs entirely
-            locally in your browser and does not collect, sell, or transmit your personal data,
-            browsing history, or downloaded media to any external servers.
-          </p>
-          <h2 className="text-[19px] font-medium text-[var(--ink)] pt-2">
-            Optional Google AdSense Advertising on This Website
-          </h2>
-          <p>
-            This website does not display ads automatically on page load. Visitors downloading
-            Gramiqo are given an explicit choice to either continue directly to the download with no
-            ads, or optionally view a single Google AdSense advertisement to support ongoing
-            development.
-          </p>
-          <p>
-            When you explicitly choose to view an advertisement, Google and its partners may use
-            cookies (such as the DoubleClick cookie) to serve relevant ads based on your prior
-            visits to this or other websites. You can opt out of personalized advertising at any
-            time through{" "}
-            <a
-              href="https://adssettings.google.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[var(--ink)] underline underline-offset-2"
-            >
-              Google Ads Settings
-            </a>{" "}
-            or{" "}
-            <a
-              href="https://www.aboutads.info/choices/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[var(--ink)] underline underline-offset-2"
-            >
-              aboutads.info
-            </a>
-            .
-          </p>
-          <h2 className="text-[19px] font-medium text-[var(--ink)] pt-2">Browser Extension Storage</h2>
-          <p>
-            Extension preferences (such as toggling features on or off) are stored locally using
-            Chrome's built-in <code>chrome.storage.sync</code> API solely to remember your settings
-            across sessions.
-          </p>
-          <h2 className="text-[19px] font-medium text-[var(--ink)] pt-2">Contact</h2>
-          <p>
-            Questions about this Privacy Policy can be submitted on our{" "}
-            <a
-              href={ISSUE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[var(--ink)] underline underline-offset-2"
-            >
-              GitHub repository
-            </a>
-            .
-          </p>
-        </main>
-      </div>
-    );
-  }
-
-  if (routeInfo.isAboutRoute) {
-    return (
-      <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex flex-col">
-        <header className="border-b border-[var(--line)] px-6">
-          <div className="mx-auto flex h-16 max-w-3xl items-center justify-between">
-            <a href="/" className="inline-flex items-center gap-2.5 text-[16px] font-medium">
-              <BrandMark size={26} />
-              <span>Gramiqo</span>
-            </a>
-            <a href="/" className="inline-flex items-center gap-2 text-[14px] text-[var(--ink-2)] hover:text-[var(--ink)]">
-              <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
-              <span>Back to overview</span>
-            </a>
-          </div>
-        </header>
-        <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-14 space-y-6 text-[15px] leading-[1.7] text-[var(--ink-2)]">
-          <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.02em] text-[var(--ink)]">
-            About Gramiqo
-          </h1>
-          <p>
-            Gramiqo is an open-source, lightweight Manifest V3 Chrome extension created to give
-            desktop users clean, bloat-free tools for Instagram, YouTube, and everyday browsing:
-            full-quality 1080p+ MP4 and 320kbps MP3 saves, a 2-handle YouTube clip trimmer, a
-            minimal Reel time bar, a 5-column Instagram video search grid, and a fast universal Ad
-            Blocker.
-          </p>
-          <p>
-            Gramiqo is free to use and supported purely by visitors who optionally choose to view a
-            single respectful ad when downloading.
-          </p>
-          <h2 className="text-[19px] font-medium text-[var(--ink)] pt-2">Contact &amp; Support</h2>
-          <p>
-            For bug reports, feature feedback, or inquiries, reach out directly via{" "}
-            <a
-              href={REPO_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[var(--ink)] underline underline-offset-2"
-            >
-              github.com/kabirprokk/Gramiqo
-            </a>
-            .
-          </p>
-        </main>
-      </div>
-    );
-  }
 
   if (routeInfo.isDownloaderRoute) {
     return (
@@ -664,11 +531,13 @@ export default function App() {
             <a href="/d.html" className="transition-colors duration-150 hover:text-[var(--ink)]">
               Web saver
             </a>
-            <a href="/about" className="transition-colors duration-150 hover:text-[var(--ink)]">
-              About
-            </a>
-            <a href="/privacy" className="transition-colors duration-150 hover:text-[var(--ink)]">
-              Privacy Policy
+            <a
+              href="https://osien.is-a.dev/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="transition-colors duration-150 hover:text-[var(--ink)]"
+            >
+              OSIEN
             </a>
             <a
               href={ISSUE_URL}
