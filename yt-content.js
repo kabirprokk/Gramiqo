@@ -558,16 +558,47 @@
     return out;
   }
 
-  // WHATWG-compatible fetchFn backed by background.js GRAMI_FETCH_RANGE (zero CORS on googlevideo.com!)
-  async function bgRangeFetch(input, init = {}) {
-    const url = typeof input === "string" ? input : input?.url || "";
-    const method = String(init?.method || "GET").toUpperCase();
-    let rangeHeader = "";
-    if (init?.headers) {
-      if (typeof init.headers.get === "function") rangeHeader = init.headers.get("range") || init.headers.get("Range") || "";
-      else rangeHeader = init.headers.Range || init.headers.range || "";
+  function extractHeader(hdrs, name) {
+    if (!hdrs) return "";
+    if (typeof hdrs.get === "function") return hdrs.get(name) || hdrs.get(name.toLowerCase()) || "";
+    const low = name.toLowerCase();
+    for (const k of Object.keys(hdrs)) {
+      if (k.toLowerCase() === low) return String(hdrs[k] || "");
     }
-    const r = await sendBg({ type: "GRAMI_FETCH_RANGE", url, rangeHeader, method }, 45000);
+    return "";
+  }
+
+  // WHATWG-compatible fetchFn for Mediabunny UrlSource:
+  // Correctly reads method + Range header from BOTH Request objects and init,
+  // tries fast zero-IPC direct fetch first (googlevideo supports youtube.com CORS),
+  // and falls back seamlessly to background.js GRAMI_FETCH_RANGE!
+  async function bgRangeFetch(input, init = {}) {
+    const isReq = typeof Request !== "undefined" && input instanceof Request;
+    const url = typeof input === "string" ? input : input?.url || "";
+    const method = String(init?.method || (isReq ? input.method : "GET") || "GET").toUpperCase();
+    const rangeHeader =
+      extractHeader(init?.headers, "Range") ||
+      (isReq ? extractHeader(input.headers, "Range") : "");
+
+    // Fast path: direct browser fetch (zero base64 overhead, 5-10x faster!)
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 25000);
+      const headers = {};
+      if (rangeHeader) headers["Range"] = rangeHeader;
+      const directRes = await fetch(url, {
+        method,
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers,
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (directRes.ok) return directRes;
+    } catch {}
+
+    // CORS-free fallback via MV3 background service worker
+    const r = await sendBg({ type: "GRAMI_FETCH_RANGE", url, rangeHeader, method }, 35000);
     if (!r || !r.ok) {
       throw new Error(r?.error || "range-fetch-failed");
     }

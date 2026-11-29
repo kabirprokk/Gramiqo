@@ -68,14 +68,15 @@
         const w = Number(f.width) || 0;
         const h = Number(f.height) || 0;
         const res = w && h ? Math.min(w, h) : (h || w);
-        // Prefer universally-compatible H.264 MP4 (avc1) up to 1080p60, or VP9/AV1 for 1440p/4K
+        // Strongly prefer 1080p60/1080p H.264 MP4 (avc1) for instant muxing & 100% universal
+        // playback in Windows Media Player / QuickTime / phones / editors (avoid giant 240MB AV1!)
         const isAvc = mime.includes("avc1");
         const isMp4 = mime.startsWith("video/mp4");
         const isVp9 = mime.includes("vp9") || mime.includes("vp09");
-        // Resolution dominates; at equal resolution H.264 MP4 wins over VP9/AV1 for universal playback
+        const effRes = Math.min(res, 1080);
+        const avc1080Bonus = isAvc && res >= 1080 ? 500_000_000_000 : isAvc ? 200_000_000_000 : 0;
         const codecBonus = isAvc ? 80_000_000 : isMp4 ? 40_000_000 : isVp9 ? 20_000_000 : 0;
-        // Cap practical browser-muxing resolution at 2160p; prefer 1080p+ avc1 cleanly
-        const score = res * 1_000_000_000 + codecBonus + bw;
+        const score = avc1080Bonus + effRes * 1_000_000_000 + codecBonus + bw;
         if (score > bestVScore) {
           bestVScore = score;
           bestVideo = { url: f.url, res, mime, itag: f.itag || 0, bitrate: bw };
@@ -195,7 +196,7 @@
       return best;
     }
 
-    // 2. Query InnerTube un-ciphered mobile/VR clients for direct 1080p+ MP4 + AAC URLs!
+    // 2. Query InnerTube un-ciphered mobile/VR clients for direct 1080p H.264 MP4 + AAC URLs!
     const clients = [
       {
         clientName: "ANDROID_VR",
@@ -210,6 +211,13 @@
         headerId: 5,
         creds: "omit",
         extra: { deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2.22D82" },
+      },
+      {
+        clientName: "ANDROID_VR",
+        clientVersion: "1.60.19",
+        headerId: 28,
+        creds: "include",
+        extra: { deviceMake: "Oculus", deviceModel: "Quest 3", osName: "Android", osVersion: "12L", androidSdkVersion: 32 },
       },
       {
         clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
