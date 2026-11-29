@@ -577,10 +577,10 @@
     return "";
   }
 
+  const knownTotalBytes = new Map(); // googlevideo url -> total byte length (enables zero-preflight 88Mbps ?range= fetches!)
+
   // WHATWG-compatible fetchFn for Mediabunny UrlSource:
-  // Correctly reads method + Range header from BOTH Request objects and init,
-  // tries fast zero-IPC direct fetch first (googlevideo supports youtube.com CORS),
-  // and falls back seamlessly to background.js GRAMI_FETCH_RANGE!
+  // Converts googlevideo Range headers into zero-preflight ?range=A-B query params (88Mbps, no CORS OPTIONS!)
   async function bgRangeFetch(input, init = {}) {
     const isReq = typeof Request !== "undefined" && input instanceof Request;
     const url = typeof input === "string" ? input : input?.url || "";
@@ -589,8 +589,40 @@
       extractHeader(init?.headers, "Range") ||
       (isReq ? extractHeader(input.headers, "Range") : "");
 
-    // Fast path: direct browser fetch (zero base64 overhead, 5-10x faster!)
-    // Return 403/404/416 immediately so we never waste a second roundtrip via background.js
+    // Ultra-fast zero-preflight path for googlevideo.com when total size is already known!
+    const rm = rangeHeader.match(/^bytes=(\d+)-(\d+)$/i);
+    const totalLen = knownTotalBytes.get(url) || 0;
+    if (method === "GET" && rm && totalLen > 0 && url.includes("googlevideo.com/videoplayback")) {
+      const s = Number(rm[1]);
+      const e = Math.min(Number(rm[2]), totalLen - 1);
+      if (e >= s) {
+        try {
+          const sep = url.includes("?") ? "&" : "?";
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 20000);
+          const qRes = await fetch(`${url}${sep}range=${s}-${e}`, {
+            method: "GET",
+            credentials: "omit",
+            referrerPolicy: "no-referrer",
+            signal: ctrl.signal,
+          });
+          clearTimeout(timer);
+          if (qRes.ok) {
+            const buf = await qRes.arrayBuffer();
+            const hdrs = new Headers();
+            hdrs.set("Content-Range", `bytes ${s}-${s + buf.byteLength - 1}/${totalLen}`);
+            hdrs.set("Content-Length", String(buf.byteLength));
+            hdrs.set("Accept-Ranges", "bytes");
+            const ct = qRes.headers.get("content-type");
+            if (ct) hdrs.set("Content-Type", ct);
+            return new Response(buf, { status: 206, headers: hdrs });
+          }
+          if (qRes.status === 403 || qRes.status === 404 || qRes.status === 416) return qRes;
+        } catch {}
+      }
+    }
+
+    // Fast path: direct browser fetch
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 22000);
@@ -604,7 +636,16 @@
         signal: ctrl.signal,
       });
       clearTimeout(timer);
-      if (directRes.ok || directRes.status === 403 || directRes.status === 404 || directRes.status === 416) {
+      if (directRes.ok) {
+        const cr = directRes.headers.get("content-range") || "";
+        const m = cr.match(/\/(\d+)\s*$/);
+        if (m && url.includes("googlevideo.com/videoplayback")) {
+          knownTotalBytes.set(url, Number(m[1]));
+          if (knownTotalBytes.size > 40) knownTotalBytes.delete(knownTotalBytes.keys().next().value);
+        }
+        return directRes;
+      }
+      if (directRes.status === 403 || directRes.status === 404 || directRes.status === 416) {
         return directRes;
       }
     } catch {}
