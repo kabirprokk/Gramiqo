@@ -7,7 +7,6 @@ import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -27,37 +26,49 @@ class GramiqoAccessibilityService : AccessibilityService() {
     private var overlay: View? = null
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(Dispatchers.Main)
+    private var inTarget = false
 
     private val targetPackages = setOf("com.instagram.android", "com.google.android.youtube")
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
-        if (pkg in targetPackages) {
-            if (overlay == null) showOverlay()
-        } else {
-            hideOverlay()
+        val nowTarget = pkg in targetPackages
+        if (nowTarget == inTarget) return
+        inTarget = nowTarget
+        handler.post {
+            if (nowTarget) showOverlay() else hideOverlay()
         }
     }
 
     override fun onInterrupt() { hideOverlay() }
 
+    override fun onDestroy() { hideOverlay(); super.onDestroy() }
+
     private fun showOverlay() {
+        if (overlay != null) return
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(16, 8, 16, 8)
-            setBackgroundColor(0xCC161513.toInt())
+            setPadding(20, 12, 20, 12)
+            setBackgroundColor(0xDD161513.toInt())
         }
-        val mp4 = Button(this).apply { text = "MP4"; setOnClickListener { triggerDownload("mp4") } }
-        val mp3 = Button(this).apply { text = "MP3"; setOnClickListener { triggerDownload("mp3") } }
-        layout.addView(mp4); layout.addView(mp3)
+        val mp4 = Button(this).apply {
+            text = "MP4"
+            setOnClickListener { triggerDownload("mp4") }
+        }
+        val mp3 = Button(this).apply {
+            text = "MP3"
+            setOnClickListener { triggerDownload("mp3") }
+        }
+        layout.addView(mp4)
+        layout.addView(mp3)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.END; x = 24; y = 200 }
+        ).apply { gravity = Gravity.BOTTOM or Gravity.END; x = 40; y = 200 }
         try { wm.addView(layout, params); overlay = layout } catch (_: Exception) {}
     }
 
@@ -68,15 +79,14 @@ class GramiqoAccessibilityService : AccessibilityService() {
 
     private fun triggerDownload(mode: String) {
         val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val text = clip.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
-        val url = text.trim()
-        if (!url.startsWith("http")) {
+        val text = clip.primaryClip?.getItemAt(0)?.text?.toString()?.trim() ?: ""
+        if (!text.startsWith("http")) {
             Toast.makeText(this, "Copy the post/video link first, then tap", Toast.LENGTH_SHORT).show()
             return
         }
         Toast.makeText(this, "Resolving…", Toast.LENGTH_SHORT).show()
         scope.launch {
-            val res = withContext(Dispatchers.IO) { ResolveClient.resolve(url) }
+            val res = withContext(Dispatchers.IO) { ResolveClient.resolve(text) }
             if (!res.ok || res.medias.isEmpty()) {
                 Toast.makeText(this@GramiqoAccessibilityService, res.error ?: "Not found", Toast.LENGTH_SHORT).show()
                 return@launch
