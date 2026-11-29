@@ -44,18 +44,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SaverScreen(nav: NavController) {
+fun SaverScreen(initialUrl: String = "") {
     val ctx = LocalContext.current
-    var url by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf(initialUrl) }
     var status by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Ink) }
-            Text("Web saver", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium, color = Ink)
-        }
+        Text("Gramiqo", style = androidx.compose.material3.MaterialTheme.typography.headlineLarge, color = Ink)
+        Text("Paste a link or share from Instagram/YouTube", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = Ink2)
         OutlinedTextField(
             value = url,
             onValueChange = { url = it },
