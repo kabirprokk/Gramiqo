@@ -1122,7 +1122,8 @@
         }
 
         // TIER B.5: Live 1080p/HD Auto-Buffer Engine (locks player to 1080p & captures exact native HD stream!)
-        if (typeof mux === "function" && reqEnd > reqStart + 0.5 && reqEnd - reqStart <= 900) {
+        // Only for trimmed clips — full downloads use the faster progressive tier below.
+        if (trimmed && typeof mux === "function" && reqEnd > reqStart + 0.5 && reqEnd - reqStart <= 900) {
           try {
             setLabel("1080p…");
             const hdMse = await bufferHdMseClip(vid, reqStart, reqEnd, true, true, (pct, res) => {

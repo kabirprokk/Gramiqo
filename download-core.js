@@ -821,6 +821,14 @@
       onStage?.("done", "Saved");
       return { ok: true, via: bridged.via, resolution: targetRes || 0 };
     }
+    // One-time nudge toward the HD helper for users without it.
+    try {
+      const s = await chrome.storage.sync.get({ helperNudged: false });
+      if (!s.helperNudged) {
+        chrome.storage.sync.set({ helperNudged: true });
+        window.GramiqoToast?.("Install Local HD Helper (popup) for 1080p + faster downloads");
+      }
+    } catch {}
 
     // 2. TRUE 1080p LOSSLESS DASH MUX PATH (with automatic zero-risk fallback!)
     const muxer = window.GramiqoMux?.muxMp4Tracks;
