@@ -1,0 +1,4 @@
+# Gramiqo Google AdSense Authorized Digital Sellers (ads.txt)
+# After creating your Google AdSense account, replace pub-0000000000000000
+# with your real Publisher ID from AdSense -> Account -> Account information:
+google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0

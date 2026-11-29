@@ -15,6 +15,7 @@ import {
 import { BrandMark } from "./components/BrandMark.jsx";
 import { InteractivePreview } from "./components/InteractivePreview.jsx";
 import { WebDownloader } from "./components/WebDownloader.jsx";
+import { DownloadChoiceModal } from "./components/DownloadChoiceModal.jsx";
 
 const APP_VERSION = typeof __GRAMIQO_VERSION__ !== "undefined" ? __GRAMIQO_VERSION__ : "3.2.0";
 const ZIP_URL = `/gramiqo-extension.zip?v=${APP_VERSION}`;
@@ -49,6 +50,7 @@ const FAQS = [
 export default function App() {
   const [copiedPath, setCopiedPath] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [theme, setTheme] = useState(() => {
     try {
       const saved = localStorage.getItem("gq-theme");
@@ -69,12 +71,16 @@ export default function App() {
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
   const routeInfo = useMemo(() => {
-    const path = window.location.pathname.toLowerCase();
+    const path = window.location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
     const sp = new URLSearchParams(window.location.search);
     const isDownloaderRoute =
       path.endsWith("/d.html") || path === "/d" || path === "/downloader" || sp.has("mid") || sp.has("auto");
+    const isPrivacyRoute = path === "/privacy" || path === "/privacy-policy";
+    const isAboutRoute = path === "/about" || path === "/contact";
     return {
       isDownloaderRoute,
+      isPrivacyRoute,
+      isAboutRoute,
       params: {
         url: sp.get("url") || "",
         mid: sp.get("mid") || "",
@@ -85,12 +91,147 @@ export default function App() {
     };
   }, []);
 
+  const openDownloadModal = (e) => {
+    e?.preventDefault?.();
+    setMobileMenu(false);
+    setDownloadModalOpen(true);
+  };
+
   const copyExtUrl = () => {
     navigator.clipboard?.writeText("chrome://extensions").then(() => {
       setCopiedPath(true);
       setTimeout(() => setCopiedPath(false), 1800);
     });
   };
+
+  if (routeInfo.isPrivacyRoute) {
+    return (
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex flex-col">
+        <header className="border-b border-[var(--line)] px-6">
+          <div className="mx-auto flex h-16 max-w-3xl items-center justify-between">
+            <a href="/" className="inline-flex items-center gap-2.5 text-[16px] font-medium">
+              <BrandMark size={26} />
+              <span>Gramiqo</span>
+            </a>
+            <a href="/" className="inline-flex items-center gap-2 text-[14px] text-[var(--ink-2)] hover:text-[var(--ink)]">
+              <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
+              <span>Back to overview</span>
+            </a>
+          </div>
+        </header>
+        <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-14 space-y-6 text-[15px] leading-[1.7] text-[var(--ink-2)]">
+          <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.02em] text-[var(--ink)]">
+            Privacy Policy
+          </h1>
+          <p>
+            Gramiqo is built to respect your privacy. The Gramiqo Chrome extension runs entirely
+            locally in your browser and does not collect, sell, or transmit your personal data,
+            browsing history, or downloaded media to any external servers.
+          </p>
+          <h2 className="text-[19px] font-medium text-[var(--ink)] pt-2">
+            Optional Google AdSense Advertising on This Website
+          </h2>
+          <p>
+            This website does not display ads automatically on page load. Visitors downloading
+            Gramiqo are given an explicit choice to either continue directly to the download with no
+            ads, or optionally view a single Google AdSense advertisement to support ongoing
+            development.
+          </p>
+          <p>
+            When you explicitly choose to view an advertisement, Google and its partners may use
+            cookies (such as the DoubleClick cookie) to serve relevant ads based on your prior
+            visits to this or other websites. You can opt out of personalized advertising at any
+            time through{" "}
+            <a
+              href="https://adssettings.google.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[var(--ink)] underline underline-offset-2"
+            >
+              Google Ads Settings
+            </a>{" "}
+            or{" "}
+            <a
+              href="https://www.aboutads.info/choices/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[var(--ink)] underline underline-offset-2"
+            >
+              aboutads.info
+            </a>
+            .
+          </p>
+          <h2 className="text-[19px] font-medium text-[var(--ink)] pt-2">Browser Extension Storage</h2>
+          <p>
+            Extension preferences (such as toggling features on or off) are stored locally using
+            Chrome's built-in <code>chrome.storage.sync</code> API solely to remember your settings
+            across sessions.
+          </p>
+          <h2 className="text-[19px] font-medium text-[var(--ink)] pt-2">Contact</h2>
+          <p>
+            Questions about this Privacy Policy can be submitted on our{" "}
+            <a
+              href={ISSUE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[var(--ink)] underline underline-offset-2"
+            >
+              GitHub repository
+            </a>
+            .
+          </p>
+        </main>
+      </div>
+    );
+  }
+
+  if (routeInfo.isAboutRoute) {
+    return (
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex flex-col">
+        <header className="border-b border-[var(--line)] px-6">
+          <div className="mx-auto flex h-16 max-w-3xl items-center justify-between">
+            <a href="/" className="inline-flex items-center gap-2.5 text-[16px] font-medium">
+              <BrandMark size={26} />
+              <span>Gramiqo</span>
+            </a>
+            <a href="/" className="inline-flex items-center gap-2 text-[14px] text-[var(--ink-2)] hover:text-[var(--ink)]">
+              <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
+              <span>Back to overview</span>
+            </a>
+          </div>
+        </header>
+        <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-14 space-y-6 text-[15px] leading-[1.7] text-[var(--ink-2)]">
+          <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.02em] text-[var(--ink)]">
+            About Gramiqo
+          </h1>
+          <p>
+            Gramiqo is an open-source, lightweight Manifest V3 Chrome extension created to give
+            desktop users clean, bloat-free tools for Instagram, YouTube, and everyday browsing:
+            full-quality 1080p+ MP4 and 320kbps MP3 saves, a 2-handle YouTube clip trimmer, a
+            minimal Reel time bar, a 5-column Instagram video search grid, and a fast universal Ad
+            Blocker.
+          </p>
+          <p>
+            Gramiqo is free to use and supported purely by visitors who optionally choose to view a
+            single respectful ad when downloading.
+          </p>
+          <h2 className="text-[19px] font-medium text-[var(--ink)] pt-2">Contact &amp; Support</h2>
+          <p>
+            For bug reports, feature feedback, or inquiries, reach out directly via{" "}
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[var(--ink)] underline underline-offset-2"
+            >
+              github.com/kabirprokk/Gramiqo
+            </a>
+            .
+          </p>
+        </main>
+      </div>
+    );
+  }
 
   if (routeInfo.isDownloaderRoute) {
     return (
@@ -178,14 +319,14 @@ export default function App() {
                 <Moon className="h-4 w-4" strokeWidth={1.5} />
               )}
             </button>
-            <a
-              href={ZIP_URL}
-              download={ZIP_FILENAME}
-              className="inline-flex h-9 items-center gap-2 rounded-[8px] bg-[var(--btn-primary-bg)] px-4 text-[14px] font-medium text-[var(--btn-primary-ink)] transition-colors duration-150 hover:bg-[var(--btn-primary-hover)] active:scale-[0.98]"
+            <button
+              type="button"
+              onClick={openDownloadModal}
+              className="inline-flex h-9 items-center gap-2 rounded-[8px] bg-[var(--btn-primary-bg)] px-4 text-[14px] font-medium text-[var(--btn-primary-ink)] transition-colors duration-150 hover:bg-[var(--btn-primary-hover)] active:scale-[0.98] cursor-pointer"
             >
               <Download className="h-4 w-4" strokeWidth={1.5} />
               <span>Download</span>
-            </a>
+            </button>
           </div>
 
           <div className="flex items-center gap-2 md:hidden">
@@ -224,14 +365,14 @@ export default function App() {
               <a href="#install" onClick={() => setMobileMenu(false)} className="py-1">Install</a>
               <a href="#faq" onClick={() => setMobileMenu(false)} className="py-1">FAQ</a>
               <a href={REPO_URL} target="_blank" rel="noopener noreferrer" className="py-1">GitHub</a>
-              <a
-                href={ZIP_URL}
-                download={ZIP_FILENAME}
-                className="mt-1 inline-flex h-10 items-center justify-center gap-2 rounded-[8px] bg-[var(--btn-primary-bg)] text-[14px] font-medium text-[var(--btn-primary-ink)]"
+              <button
+                type="button"
+                onClick={openDownloadModal}
+                className="mt-1 inline-flex h-10 items-center justify-center gap-2 rounded-[8px] bg-[var(--btn-primary-bg)] text-[14px] font-medium text-[var(--btn-primary-ink)] cursor-pointer"
               >
                 <Download className="h-4 w-4" strokeWidth={1.5} />
                 <span>Download extension</span>
-              </a>
+              </button>
             </div>
           </div>
         )}
@@ -256,14 +397,14 @@ export default function App() {
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
-              <a
-                href={ZIP_URL}
-                download={ZIP_FILENAME}
-                className="inline-flex h-11 items-center gap-2 rounded-[10px] bg-[var(--btn-primary-bg)] px-5 text-[15px] font-medium text-[var(--btn-primary-ink)] transition-colors duration-150 hover:bg-[var(--btn-primary-hover)] active:scale-[0.98]"
+              <button
+                type="button"
+                onClick={openDownloadModal}
+                className="inline-flex h-11 items-center gap-2 rounded-[10px] bg-[var(--btn-primary-bg)] px-5 text-[15px] font-medium text-[var(--btn-primary-ink)] transition-colors duration-150 hover:bg-[var(--btn-primary-hover)] active:scale-[0.98] cursor-pointer"
               >
                 <Download className="h-4 w-4" strokeWidth={1.5} />
                 <span>Download v{APP_VERSION}</span>
-              </a>
+              </button>
               <a
                 href="#saver"
                 className="inline-flex h-11 items-center rounded-[10px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-5 text-[15px] font-medium text-[var(--ink)] transition-colors duration-150 hover:bg-[var(--bg-raised)] active:scale-[0.98]"
@@ -424,13 +565,13 @@ export default function App() {
             <h2 className="text-[32px] font-medium leading-[1.15] tracking-[-0.02em] text-[var(--ink)]">
               Install in under a minute
             </h2>
-            <a
-              href={ZIP_URL}
-              download={ZIP_FILENAME}
-              className="text-[14px] font-medium text-[var(--accent)] transition-opacity duration-150 hover:opacity-80"
+            <button
+              type="button"
+              onClick={openDownloadModal}
+              className="text-[14px] font-medium text-[var(--accent)] transition-opacity duration-150 hover:opacity-80 cursor-pointer"
             >
               Download Gramiqo v{APP_VERSION} ZIP →
-            </a>
+            </button>
           </div>
 
           <div className="mt-10 grid gap-8 border-t border-[var(--line)] pt-8 md:grid-cols-3">
@@ -517,11 +658,17 @@ export default function App() {
           <div className="flex items-center gap-2.5 text-[14px]">
             <BrandMark size={22} />
             <span className="font-medium text-[var(--ink)]">Gramiqo</span>
-            <span className="font-mono text-[12px] text-[var(--ink-3)]">v3.0.0 · MIT</span>
+            <span className="font-mono text-[12px] text-[var(--ink-3)]">v{APP_VERSION} · MIT</span>
           </div>
-          <div className="flex items-center gap-6 text-[13px] text-[var(--ink-2)]">
+          <div className="flex flex-wrap items-center justify-center gap-6 text-[13px] text-[var(--ink-2)]">
             <a href="/d.html" className="transition-colors duration-150 hover:text-[var(--ink)]">
               Web saver
+            </a>
+            <a href="/about" className="transition-colors duration-150 hover:text-[var(--ink)]">
+              About
+            </a>
+            <a href="/privacy" className="transition-colors duration-150 hover:text-[var(--ink)]">
+              Privacy Policy
             </a>
             <a
               href={ISSUE_URL}
@@ -542,6 +689,14 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      <DownloadChoiceModal
+        open={downloadModalOpen}
+        onClose={() => setDownloadModalOpen(false)}
+        zipUrl={ZIP_URL}
+        zipFilename={ZIP_FILENAME}
+        version={APP_VERSION}
+      />
     </div>
   );
 }

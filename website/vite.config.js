@@ -159,6 +159,14 @@ function gramiqoAutoSyncPlugin() {
     buildStart() {
       syncExtensionZip();
     },
+    transformIndexHtml(html) {
+      const pubId = (process.env.VITE_ADSENSE_CLIENT || "").trim();
+      if (!/^ca-pub-\d{10,20}$/.test(pubId)) return html;
+      return html.replace(
+        "</head>",
+        `    <meta name="google-adsense-account" content="${pubId}" />\n  </head>`
+      );
+    },
     configureServer(server) {
       syncExtensionZip();
       for (const item of EXT_ITEMS) {
