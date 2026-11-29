@@ -45,7 +45,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return false;
 
   if (msg.type === "GRAMI_PING") {
-    sendResponse({ ok: true, ver: "3.2.0" });
+    sendResponse({ ok: true, ver: chrome.runtime.getManifest?.()?.version || "3.3.0" });
     return false;
   }
 

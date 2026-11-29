@@ -351,13 +351,14 @@
         const initSlice = clusterOff > 0 ? u8.slice(0, clusterOff) : u8;
         let width = 0, height = 0;
         for (let i = 0; i < Math.min(initSlice.byteLength - 4, 4096); i++) {
-          if (initSlice[i] === 0xb0 && (initSlice[i + 1] === 0x82 || initSlice[i + 1] === 0x81)) {
+          if (!width && initSlice[i] === 0xb0 && (initSlice[i + 1] === 0x82 || initSlice[i + 1] === 0x81)) {
             const w = initSlice[i + 1] === 0x82 ? (initSlice[i + 2] << 8) | initSlice[i + 3] : initSlice[i + 2];
             if (w >= 256 && w <= 7680) width = w;
-          } else if (initSlice[i] === 0xba && (initSlice[i + 1] === 0x82 || initSlice[i + 1] === 0x81)) {
+          } else if (!height && initSlice[i] === 0xba && (initSlice[i + 1] === 0x82 || initSlice[i + 1] === 0x81)) {
             const h = initSlice[i + 1] === 0x82 ? (initSlice[i + 2] << 8) | initSlice[i + 3] : initSlice[i + 2];
             if (h >= 144 && h <= 4320) height = h;
           }
+          if (width && height) break;
         }
         const key = `${meta.mime}|${quickHashBytes(initSlice)}`;
         if (!map.has(key)) {
