@@ -44,10 +44,16 @@
     window.addEventListener("message", (ev) => {
       if (ev.source !== window) return;
       const msg = ev.data;
+      if (!msg || msg.source !== "gramiqo-yt-main" || !msg.reqId) return;
+      if (msg.type === "YT_BUFFER_HD_PROGRESS") {
+        const entry = pendingResolves.get(msg.reqId);
+        entry?.onProgress?.(msg.pct, msg.res);
+        return;
+      }
       if (
-        msg?.source === "gramiqo-yt-main" &&
-        (msg.type === "YT_RESOLVE_RES" || msg.type === "YT_GET_MSE_CLIP_RES") &&
-        msg.reqId
+        msg.type === "YT_RESOLVE_RES" ||
+        msg.type === "YT_GET_MSE_CLIP_RES" ||
+        msg.type === "YT_BUFFER_HD_RANGE_RES"
       ) {
         const entry = pendingResolves.get(msg.reqId);
         if (entry) {
@@ -654,6 +660,26 @@
     });
   }
 
+  function bufferHdMseClip(videoId, startSec, endSec, needVideo, needAudio, onProgress) {
+    return new Promise((resolve) => {
+      const reqId = "ytb_" + Math.random().toString(36).slice(2) + "_" + Date.now();
+      let done = false;
+      const finish = (data) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        pendingResolves.delete(reqId);
+        resolve(data);
+      };
+      const timer = setTimeout(() => finish(null), 82000);
+      pendingResolves.set(reqId, { resolve: finish, onProgress });
+      window.postMessage(
+        { source: "gramiqo-yt-cs", type: "YT_BUFFER_HD_RANGE", reqId, videoId, startSec, endSec, needVideo, needAudio },
+        "*"
+      );
+    });
+  }
+
   /* ---------------- On-device 320kbps MP3 Encoder (zero-clamp MessageChannel) ---------------- */
 
   function floatTo16BitPCM(f32) {
@@ -947,6 +973,33 @@
           }
         }
 
+        // TIER B.5: Live 1080p/HD Auto-Buffer Engine (locks player to 1080p & captures exact native HD stream!)
+        if (typeof mux === "function" && reqEnd > reqStart + 0.5 && reqEnd - reqStart <= 900) {
+          try {
+            setLabel("1080p…");
+            const hdMse = await bufferHdMseClip(vid, reqStart, reqEnd, true, true, (pct, res) => {
+              const tag = res >= 1080 ? `${res}p` : res >= 720 ? "720p" : "HD";
+              setLabel(`${tag} ${pct}%`);
+            });
+            if (hdMse?.vBuf && hdMse?.aBuf) {
+              const qTxt = hdMse.vRes >= 1080 ? `${hdMse.vRes}p` : hdMse.vRes >= 720 ? "720p" : "HD";
+              const fname = cleanFilename(finalTitle, `${hdMse.vRes >= 720 ? `-${hdMse.vRes}p` : ""}${clipTag}`, "mp4");
+              setLabel("Muxing…");
+              const buf = await mux(hdMse.vBuf, hdMse.aBuf, {
+                startSec: sSec,
+                endSec: eSec,
+                onProgress: (pct) => setLabel(`Mux ${pct}%`),
+              });
+              triggerBlobDownload(new Blob([buf], { type: "video/mp4" }), fname);
+              setLabel(`${qTxt} ✓`, "is-done");
+              toast(trimmed ? `Saved ${qTxt} trimmed MP4 clip` : `Saved ${qTxt} MP4`);
+              return;
+            }
+          } catch (err) {
+            console.warn("[Gramiqo YT] HD auto-buffer failed:", err);
+          }
+        }
+
         // TIER C: Lower-res MSE fallback if available, then Guaranteed universal progressive MP4 (ANDROID itag=18)
         if (mseClip?.vBuf && mseClip?.aBuf && typeof mux === "function") {
           try {
@@ -1050,6 +1103,24 @@
             alreadyTrimmed = true;
           } catch (err) {
             console.warn("[Gramiqo YT] HLS audio failed:", err);
+          }
+        }
+
+        // TIER B.5: Live Audio-Only Auto-Buffer (fast high-bitrate Opus/AAC straight from player, zero video pixels!)
+        if (!audioArrBuf && typeof extractAud === "function" && reqEnd > reqStart + 0.5 && reqEnd - reqStart <= 900) {
+          try {
+            const hdAud = await bufferHdMseClip(vid, reqStart, reqEnd, false, true, (pct) => {
+              setLabel(`Audio ${pct}%`);
+            });
+            if (hdAud?.aBuf) {
+              audioArrBuf = await extractAud(hdAud.aBuf, {
+                startSec: sSec || 0,
+                endSec: eSec,
+              });
+              alreadyTrimmed = true;
+            }
+          } catch (err) {
+            console.warn("[Gramiqo YT] audio auto-buffer failed:", err);
           }
         }
 

@@ -1,11 +1,13 @@
-/* Gramiqo v3.2.0 — yt-tap.js (MAIN world on *://*.youtube.com/*, document_start)
-   1. Passive MSE SourceBuffer.appendBuffer 1080p/1440p/4K stream capture:
-      Records the exact unencrypted fMP4/WebM init + media segments YouTube's
-      player buffers (even on SABR/UMP streams!), with exact timestamps and
-      resolution parsed from moov/tkhd/mdhd/tfdt so Clip MP4 & MP3 finish in
-      < 1 second at TRUE 1080p/4K with zero 403s!
-   2. Parallel InnerTube resolver (ANDROID_VR 1080p + IOS 1080p HLS + ANDROID)
-      for unbuffered timestamps on long videos.
+/* Gramiqo v3.3.0 — yt-tap.js (MAIN world on *://*.youtube.com/*, document_start)
+   1. Passive MSE SourceBuffer.appendBuffer 1080p/1440p/4K stream capture
+      (both MP4 H.264/AV1/AAC and WebM VP9/Opus, including SABR/UMP streams!).
+   2. On-demand 1080p/HD Auto-Buffer Engine (YT_BUFFER_HD_RANGE):
+      When YouTube restricts anonymous 1080p network endpoints (e.g. music/anime MVs),
+      locks the player to 1080p, rapidly step-buffers ONLY the missing gaps in
+      [startSec, endSec] straight through Chrome's own player, restores playback,
+      and hands back pixel-identical 1080p/1440p/4K ArrayBuffers (zero-copy!).
+   3. Parallel InnerTube resolver (ANDROID_VR 1080p + IOS 1080p HLS + ANDROID)
+      for instant direct downloads whenever available.
 */
 (() => {
   "use strict";
@@ -35,10 +37,10 @@
 
   /* ---------------- Passive MSE 1080p/4K Segment Capture ---------------- */
 
-  const MSE_MAX_BYTES = 180 * 1024 * 1024; // 180 MB rolling RAM cap
+  const MSE_MAX_BYTES = 260 * 1024 * 1024; // 260 MB rolling RAM cap (~10 min of 1080p)
   let mseVid = "";
   let mseTotalBytes = 0;
-  let mseVideoTracks = new Map(); // trackKey -> { mime, initBytes, timescale, defaultDur, width, height, segs: Map<key, {bytes, start, end, at}> }
+  let mseVideoTracks = new Map();
   let mseAudioTracks = new Map();
   const sbMeta = new WeakMap(); // SourceBuffer -> { kind, mime, curTrackKey }
 
@@ -145,9 +147,7 @@
           let pos = d2 + 8;
           if (flags & 0x000001) pos += 8;
           if (flags & 0x000002) pos += 4;
-          if (flags & 0x000008 && pos + 4 <= e2) {
-            tfhdDur = readU32(u8, pos);
-          }
+          if (flags & 0x000008 && pos + 4 <= e2) tfhdDur = readU32(u8, pos);
         } else if (t2 === "tfdt" && d2 + 8 <= e2) {
           const ver = u8[d2];
           if (ver === 1 && d2 + 12 <= e2) {
@@ -181,8 +181,50 @@
 
     if (tfdt < 0) return null;
     const startSec = tfdt / timescale;
-    const durSec = totalDur > 0 ? totalDur / timescale : sampleCount > 0 && tfhdDur > 0 ? (sampleCount * tfhdDur) / timescale : 2.0;
+    const durSec =
+      totalDur > 0
+        ? totalDur / timescale
+        : sampleCount > 0 && tfhdDur > 0
+        ? (sampleCount * tfhdDur) / timescale
+        : 2.0;
     return { start: startSec, end: startSec + Math.max(0.1, durSec) };
+  }
+
+  // Parse WebM EBML Cluster Timecode (0xE7) directly from bytes so WebM/VP9/Opus timing has zero races
+  function findWebmClusterOffset(u8) {
+    const limit = Math.min(u8.byteLength - 4, 8192);
+    for (let i = 0; i <= limit; i++) {
+      if (u8[i] === 0x1f && u8[i + 1] === 0x43 && u8[i + 2] === 0xb6 && u8[i + 3] === 0x75) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function parseWebmClusterTimeSec(u8, clusterOff, timecodeScaleNs = 1000000) {
+    // Cluster starts with 4-byte ID (1F 43 B6 75) + VINT size (1..8 bytes)
+    let p = clusterOff + 4;
+    if (p >= u8.byteLength) return null;
+    let b0 = u8[p];
+    let vintLen = 1;
+    while (vintLen <= 8 && (b0 & (0x80 >> (vintLen - 1))) === 0) vintLen++;
+    p += vintLen;
+    // Scan first 64 bytes inside Cluster for Timecode element ID 0xE7
+    const scanEnd = Math.min(u8.byteLength - 2, p + 64);
+    for (let i = p; i < scanEnd; i++) {
+      if (u8[i] === 0xe7) {
+        const szByte = u8[i + 1];
+        if ((szByte & 0x80) !== 0) {
+          const len = szByte & 0x7f;
+          if (len >= 1 && len <= 6 && i + 2 + len <= u8.byteLength) {
+            let val = 0;
+            for (let k = 0; k < len; k++) val = val * 256 + u8[i + 2 + k];
+            return (val * timecodeScaleNs) / 1e9;
+          }
+        }
+      }
+    }
+    return null;
   }
 
   function quickHashBytes(u8) {
@@ -207,7 +249,6 @@
   function diffBufferedRange(before, after) {
     if (!after.length) return null;
     if (!before.length) return after[after.length - 1];
-    // Find range in `after` that grew or appeared
     for (const [as, ae] of after) {
       let matched = false;
       for (const [bs, be] of before) {
@@ -218,6 +259,15 @@
       if (!matched) return [as, ae];
     }
     return null;
+  }
+
+  function storeSeg(track, bytes, start, end) {
+    const segKey = Math.round(start * 100);
+    const prev = track.segs.get(segKey);
+    if (prev) mseTotalBytes -= prev.bytes.byteLength;
+    track.segs.set(segKey, { bytes, start, end: Math.max(start + 0.1, end), at: Date.now() });
+    mseTotalBytes += bytes.byteLength;
+    evictOldMseIfNeeded();
   }
 
   function recordMseChunk(sb, meta, u8, beforeBuf) {
@@ -232,7 +282,7 @@
     const map = meta.kind === "video" ? mseVideoTracks : mseAudioTracks;
 
     if (isMp4) {
-      let initParts = [];
+      const initParts = [];
       let moovMeta = null;
       let mediaStart = -1;
       let timing = null;
@@ -277,26 +327,14 @@
       if (mediaStart >= 0 && curTrack) {
         const segBytes = mediaStart === 0 ? u8 : u8.slice(mediaStart);
         if (timing) {
-          const segKey = Math.round(timing.start * 100);
-          const prev = curTrack.segs.get(segKey);
-          if (prev) mseTotalBytes -= prev.bytes.byteLength;
-          curTrack.segs.set(segKey, { bytes: segBytes, start: timing.start, end: timing.end, at: Date.now() });
-          mseTotalBytes += segBytes.byteLength;
-          evictOldMseIfNeeded();
+          storeSeg(curTrack, segBytes, timing.start, timing.end);
         } else {
-          // Fallback: capture timing from SourceBuffer.buffered after updateend
           const trackRef = curTrack;
           sb.addEventListener(
             "updateend",
             () => {
               const rng = diffBufferedRange(beforeBuf, snapshotBuffered(sb));
-              if (!rng) return;
-              const segKey = Math.round(rng[0] * 100);
-              const prev = trackRef.segs.get(segKey);
-              if (prev) mseTotalBytes -= prev.bytes.byteLength;
-              trackRef.segs.set(segKey, { bytes: segBytes, start: rng[0], end: rng[1], at: Date.now() });
-              mseTotalBytes += segBytes.byteLength;
-              evictOldMseIfNeeded();
+              if (rng) storeSeg(trackRef, segBytes, rng[0], rng[1]);
             },
             { once: true }
           );
@@ -305,41 +343,55 @@
       return;
     }
 
-    if (isWebm && u8.byteLength >= 4) {
+    if (isWebm && u8.byteLength >= 8) {
       const isEbml = u8[0] === 0x1a && u8[1] === 0x45 && u8[2] === 0xdf && u8[3] === 0xa3;
-      const isCluster = u8[0] === 0x1f && u8[1] === 0x43 && u8[2] === 0xb6 && u8[3] === 0x75;
+      const clusterOff = findWebmClusterOffset(u8);
+
       if (isEbml) {
-        // Parse WebM PixelWidth (0xB0) / PixelHeight (0xBA) loosely inside Tracks
+        const initSlice = clusterOff > 0 ? u8.slice(0, clusterOff) : u8;
         let width = 0, height = 0;
-        for (let i = 0; i < Math.min(u8.byteLength - 4, 4096); i++) {
-          if (u8[i] === 0xb0 && (u8[i + 1] === 0x82 || u8[i + 1] === 0x81)) {
-            const w = u8[i + 1] === 0x82 ? (u8[i + 2] << 8) | u8[i + 3] : u8[i + 2];
+        for (let i = 0; i < Math.min(initSlice.byteLength - 4, 4096); i++) {
+          if (initSlice[i] === 0xb0 && (initSlice[i + 1] === 0x82 || initSlice[i + 1] === 0x81)) {
+            const w = initSlice[i + 1] === 0x82 ? (initSlice[i + 2] << 8) | initSlice[i + 3] : initSlice[i + 2];
             if (w >= 256 && w <= 7680) width = w;
-          } else if (u8[i] === 0xba && (u8[i + 1] === 0x82 || u8[i + 1] === 0x81)) {
-            const h = u8[i + 1] === 0x82 ? (u8[i + 2] << 8) | u8[i + 3] : u8[i + 2];
+          } else if (initSlice[i] === 0xba && (initSlice[i + 1] === 0x82 || initSlice[i + 1] === 0x81)) {
+            const h = initSlice[i + 1] === 0x82 ? (initSlice[i + 2] << 8) | initSlice[i + 3] : initSlice[i + 2];
             if (h >= 144 && h <= 4320) height = h;
           }
         }
-        const key = `${meta.mime}|${quickHashBytes(u8)}`;
+        const key = `${meta.mime}|${quickHashBytes(initSlice)}`;
         if (!map.has(key)) {
-          map.set(key, { mime: meta.mime, initBytes: u8, timescale: 1000, defaultDur: 0, width, height, segs: new Map() });
-          mseTotalBytes += u8.byteLength;
+          map.set(key, {
+            mime: meta.mime,
+            initBytes: initSlice,
+            timescale: 1000,
+            defaultDur: 0,
+            width,
+            height,
+            segs: new Map(),
+          });
+          mseTotalBytes += initSlice.byteLength;
         }
         meta.curTrackKey = key;
-      } else if (isCluster && meta.curTrackKey) {
+      }
+
+      if (clusterOff >= 0 && meta.curTrackKey) {
         const trackRef = map.get(meta.curTrackKey);
         if (trackRef) {
+          const segBytes = clusterOff === 0 ? u8 : u8.slice(clusterOff);
+          const parsedStart = parseWebmClusterTimeSec(segBytes, 0, 1000000);
+          if (parsedStart != null) {
+            storeSeg(trackRef, segBytes, parsedStart, parsedStart + 4.5);
+          }
           sb.addEventListener(
             "updateend",
             () => {
               const rng = diffBufferedRange(beforeBuf, snapshotBuffered(sb));
-              if (!rng) return;
-              const segKey = Math.round(rng[0] * 100);
-              const prev = trackRef.segs.get(segKey);
-              if (prev) mseTotalBytes -= prev.bytes.byteLength;
-              trackRef.segs.set(segKey, { bytes: u8, start: rng[0], end: rng[1], at: Date.now() });
-              mseTotalBytes += u8.byteLength;
-              evictOldMseIfNeeded();
+              if (rng) {
+                const st = parsedStart != null ? parsedStart : rng[0];
+                const en = Math.max(st + 0.5, rng[1]);
+                storeSeg(trackRef, segBytes, st, en);
+              }
             },
             { once: true }
           );
@@ -381,54 +433,235 @@
     }
   } catch {}
 
-  function assembleMseTrack(tracksMap, startSec, endSec, preferHighRes) {
-    const reqStart = Math.max(0, Number(startSec) || 0);
-    const reqEnd = Math.max(reqStart + 0.5, Number(endSec) || 0);
-    if (!reqEnd) return null;
+  function trackRes(tr) {
+    return tr.width && tr.height ? Math.min(tr.width, tr.height) : tr.height || 0;
+  }
 
-    const candidates = [...tracksMap.values()];
-    if (preferHighRes) {
-      candidates.sort((a, b) => {
-        const ra = a.width && a.height ? Math.min(a.width, a.height) : a.height || 0;
-        const rb = b.width && b.height ? Math.min(b.width, b.height) : b.height || 0;
-        const mp4A = a.mime.includes("mp4") ? 1 : 0;
-        const mp4B = b.mime.includes("mp4") ? 1 : 0;
-        return rb - ra || mp4B - mp4A || b.segs.size - a.segs.size;
-      });
-    } else {
-      candidates.sort((a, b) => (b.mime.includes("mp4") ? 1 : 0) - (a.mime.includes("mp4") ? 1 : 0) || b.segs.size - a.segs.size);
+  function analyzeCoverage(tr, reqStart, reqEnd) {
+    if (!tr || !tr.initBytes || !tr.segs.size) {
+      return { coveredSec: 0, nextGap: reqStart, overlapping: [] };
+    }
+    const sorted = [...tr.segs.values()].sort((a, b) => a.start - b.start);
+    const overlapping = sorted.filter((s) => s.end > reqStart - 0.5 && s.start < reqEnd + 0.5);
+    if (!overlapping.length) {
+      return { coveredSec: 0, nextGap: reqStart, overlapping: [] };
     }
 
-    for (const tr of candidates) {
-      if (!tr.initBytes || !tr.segs.size) continue;
-      const sorted = [...tr.segs.values()].sort((a, b) => a.start - b.start);
-      const overlapping = sorted.filter((s) => s.end > reqStart - 0.5 && s.start < reqEnd + 0.5);
-      if (!overlapping.length) continue;
+    // Merge intervals within 1.4s tolerance to find exact missing gap
+    const merged = [];
+    for (const s of overlapping) {
+      const st = Math.max(reqStart, s.start);
+      const en = Math.min(reqEnd, s.end);
+      if (en <= st) continue;
+      if (!merged.length || st > merged[merged.length - 1][1] + 1.4) {
+        merged.push([st, en]);
+      } else {
+        merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], en);
+      }
+    }
 
-      // Verify full contiguous coverage of [reqStart, reqEnd] (allow 1.2s tolerance at edges)
-      if (overlapping[0].start > reqStart + 1.2) continue;
-      if (overlapping[overlapping.length - 1].end < reqEnd - 1.2) continue;
-      let hasGap = false;
-      for (let i = 1; i < overlapping.length; i++) {
-        if (overlapping[i].start - overlapping[i - 1].end > 1.5) {
-          hasGap = true;
+    let coveredSec = 0;
+    for (const [st, en] of merged) coveredSec += en - st;
+
+    let nextGap = null;
+    if (!merged.length || merged[0][0] > reqStart + 1.2) {
+      nextGap = reqStart;
+    } else {
+      for (let i = 0; i < merged.length; i++) {
+        if (merged[i][1] < reqEnd - 1.2) {
+          nextGap = Math.min(reqEnd - 0.5, merged[i][1] + 0.2);
           break;
         }
       }
-      if (hasGap) continue;
-
-      const total = tr.initBytes.byteLength + overlapping.reduce((s, x) => s + x.bytes.byteLength, 0);
-      const merged = new Uint8Array(total);
-      merged.set(tr.initBytes, 0);
-      let off = tr.initBytes.byteLength;
-      for (const s of overlapping) {
-        merged.set(s.bytes, off);
-        off += s.bytes.byteLength;
-      }
-      const res = tr.width && tr.height ? Math.min(tr.width, tr.height) : tr.height || 0;
-      return { buffer: merged.buffer, res, mime: tr.mime };
     }
-    return null;
+    return { coveredSec, nextGap, overlapping };
+  }
+
+  function pickBestTrackForRange(tracksMap, reqStart, reqEnd, minRes, preferHighRes) {
+    const candidates = [...tracksMap.values()].filter((tr) => !minRes || trackRes(tr) >= minRes);
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => {
+      if (preferHighRes) {
+        const ra = trackRes(a), rb = trackRes(b);
+        if (rb !== ra) return rb - ra;
+      }
+      const mp4A = a.mime.includes("mp4") ? 1 : 0;
+      const mp4B = b.mime.includes("mp4") ? 1 : 0;
+      if (mp4B !== mp4A) return mp4B - mp4A;
+      return b.segs.size - a.segs.size;
+    });
+
+    // Prefer a track that ALREADY fully covers [reqStart, reqEnd]
+    for (const tr of candidates) {
+      const cov = analyzeCoverage(tr, reqStart, reqEnd);
+      if (cov.nextGap === null) return { tr, cov };
+    }
+    return { tr: candidates[0], cov: analyzeCoverage(candidates[0], reqStart, reqEnd) };
+  }
+
+  function concatTrack(tr, overlapping) {
+    const total = tr.initBytes.byteLength + overlapping.reduce((s, x) => s + x.bytes.byteLength, 0);
+    const merged = new Uint8Array(total);
+    merged.set(tr.initBytes, 0);
+    let off = tr.initBytes.byteLength;
+    for (const s of overlapping) {
+      merged.set(s.bytes, off);
+      off += s.bytes.byteLength;
+    }
+    return merged.buffer;
+  }
+
+  function assembleMseTrack(tracksMap, startSec, endSec, preferHighRes, minRes = 0) {
+    const reqStart = Math.max(0, Number(startSec) || 0);
+    const reqEnd = Math.max(reqStart + 0.5, Number(endSec) || 0);
+    if (!reqEnd) return null;
+    const picked = pickBestTrackForRange(tracksMap, reqStart, reqEnd, minRes, preferHighRes);
+    if (!picked || picked.cov.nextGap !== null) return null;
+    return {
+      buffer: concatTrack(picked.tr, picked.cov.overlapping),
+      res: trackRes(picked.tr),
+      mime: picked.tr.mime,
+    };
+  }
+
+  /* ---------------- Live 1080p/HD Auto-Buffer Engine ---------------- */
+
+  async function autoBufferHdRange(videoId, startSec, endSec, needVideo, needAudio, onProgress) {
+    const vid = String(videoId || currentVideoId() || "");
+    if (!vid) return null;
+
+    const mp = document.getElementById("movie_player");
+    const video =
+      document.querySelector("#movie_player video.html5-main-video") ||
+      document.querySelector("ytd-reel-video-renderer video") ||
+      document.querySelector("video");
+    if (!video) return null;
+
+    const dur = Number(video.duration) || 0;
+    const reqStart = Math.max(0, Number(startSec) || 0);
+    const reqEnd = Math.min(dur > 0 ? dur : Number(endSec) || 0, Math.max(reqStart + 0.5, Number(endSec) || dur));
+    if (!reqEnd || reqEnd <= reqStart) return null;
+
+    // Determine best HD resolution the player actually has for this video
+    let targetQ = "";
+    let minVideoRes = 720;
+    try {
+      const levels = mp?.getAvailableQualityLevels?.() || [];
+      if (levels.includes("hd1080")) { targetQ = "hd1080"; minVideoRes = 1080; }
+      else if (levels.includes("hd1440")) { targetQ = "hd1440"; minVideoRes = 1080; }
+      else if (levels.includes("hd2160")) { targetQ = "hd2160"; minVideoRes = 1080; }
+      else if (levels.includes("hd720")) { targetQ = "hd720"; minVideoRes = 720; }
+      else { minVideoRes = 0; }
+    } catch {}
+
+    const origTime = video.currentTime || 0;
+    const origPaused = video.paused;
+    const origMuted = video.muted;
+    const span = Math.max(0.5, reqEnd - reqStart);
+
+    try {
+      if (needVideo && targetQ && mp?.setPlaybackQualityRange) {
+        try { mp.setPlaybackQualityRange(targetQ, targetQ); } catch {}
+      }
+      video.muted = true;
+      try { video.pause(); } catch {}
+
+      const deadline = Date.now() + 75000;
+      let hops = 0;
+      let lastGap = -1;
+      let stallCount = 0;
+
+      while (Date.now() < deadline && hops < 55) {
+        if (currentVideoId() !== vid) return null;
+
+        const vPick = needVideo ? pickBestTrackForRange(mseVideoTracks, reqStart, reqEnd, minVideoRes, true) : null;
+        // Fallback: if 1080p hasn't appeared after 3 hops, relax minVideoRes to 720p -> 0
+        const effVPick =
+          vPick || (needVideo && hops >= 3 ? pickBestTrackForRange(mseVideoTracks, reqStart, reqEnd, 0, true) : null);
+        const aPick = needAudio ? pickBestTrackForRange(mseAudioTracks, reqStart, reqEnd, 0, false) : null;
+
+        const vGap = needVideo ? (effVPick ? effVPick.cov.nextGap : reqStart) : null;
+        const aGap = needAudio ? (aPick ? aPick.cov.nextGap : reqStart) : null;
+
+        const vCov = needVideo ? (effVPick ? effVPick.cov.coveredSec : 0) : span;
+        const aCov = needAudio ? (aPick ? aPick.cov.coveredSec : 0) : span;
+        const pct = Math.min(98, Math.round((Math.min(vCov, aCov) / span) * 100));
+        const curRes = effVPick ? trackRes(effVPick.tr) : minVideoRes;
+        onProgress?.(pct, curRes || 1080);
+
+        if (vGap === null && aGap === null) break;
+
+        let seekTo = reqStart;
+        if (vGap !== null && aGap !== null) seekTo = Math.min(vGap, aGap);
+        else if (vGap !== null) seekTo = vGap;
+        else seekTo = aGap;
+
+        if (Math.abs(seekTo - lastGap) < 0.8) {
+          stallCount++;
+          if (stallCount >= 3) {
+            if (minVideoRes > 720) {
+              minVideoRes = 720;
+              stallCount = 0;
+            } else if (minVideoRes > 0) {
+              minVideoRes = 0;
+              stallCount = 0;
+            } else {
+              // Nudge slightly forward past tiny unbuffered edge
+              seekTo = Math.min(reqEnd - 0.3, seekTo + 2.0);
+              if (stallCount >= 5) break;
+            }
+          }
+        } else {
+          stallCount = 0;
+          lastGap = seekTo;
+        }
+
+        // Trigger YouTube's player to fetch a 1080p SABR/DASH burst at seekTo
+        try {
+          if (mp?.seekTo) mp.seekTo(seekTo, true);
+          else video.currentTime = seekTo;
+        } catch {
+          try { video.currentTime = seekTo; } catch {}
+        }
+
+        const prevBytes = mseTotalBytes;
+        const waitEnd = Date.now() + 2600;
+        let sawAdvance = false;
+        while (Date.now() < waitEnd) {
+          await new Promise((r) => setTimeout(r, 140));
+          if (currentVideoId() !== vid) return null;
+          if (mseTotalBytes > prevBytes + 16384) {
+            // Check if coverage moved past seekTo + 1.5s
+            const vp = needVideo ? pickBestTrackForRange(mseVideoTracks, reqStart, reqEnd, minVideoRes, true) : null;
+            const ap = needAudio ? pickBestTrackForRange(mseAudioTracks, reqStart, reqEnd, 0, false) : null;
+            const vOk = !needVideo || (vp && (vp.cov.nextGap === null || vp.cov.nextGap > seekTo + 1.5));
+            const aOk = !needAudio || (ap && (ap.cov.nextGap === null || ap.cov.nextGap > seekTo + 1.5));
+            if (vOk && aOk) {
+              sawAdvance = true;
+              break;
+            }
+          }
+        }
+        // Brief settle so trailing chunk in same burst finishes appending
+        if (sawAdvance) await new Promise((r) => setTimeout(r, 160));
+        hops++;
+      }
+
+      const vOut = needVideo
+        ? assembleMseTrack(mseVideoTracks, reqStart, reqEnd, true, minVideoRes) ||
+          assembleMseTrack(mseVideoTracks, reqStart, reqEnd, true, 0)
+        : null;
+      const aOut = needAudio ? assembleMseTrack(mseAudioTracks, reqStart, reqEnd, false, 0) : null;
+      if ((needVideo && !vOut) || (needAudio && !aOut)) return null;
+      return { vBuf: vOut?.buffer || null, vRes: vOut?.res || 0, aBuf: aOut?.buffer || null };
+    } finally {
+      try {
+        video.muted = origMuted;
+        if (mp?.seekTo) mp.seekTo(origTime, true);
+        else video.currentTime = origTime;
+        if (!origPaused) video.play().catch(() => {});
+      } catch {}
+    }
   }
 
   /* ---------------- InnerTube Multi-Tier Stream Resolver ---------------- */
@@ -682,7 +915,6 @@
     return bundle;
   }
 
-  // Passive tap of YouTube's own /youtubei/v1/player responses
   try {
     if (nativeFetch) {
       window.fetch = function (...args) {
@@ -729,8 +961,8 @@
         }
         const needV = msg.needVideo !== false;
         const needA = msg.needAudio !== false;
-        const vOut = needV ? assembleMseTrack(mseVideoTracks, msg.startSec, msg.endSec, true) : null;
-        const aOut = needA ? assembleMseTrack(mseAudioTracks, msg.startSec, msg.endSec, false) : null;
+        const vOut = needV ? assembleMseTrack(mseVideoTracks, msg.startSec, msg.endSec, true, 720) : null;
+        const aOut = needA ? assembleMseTrack(mseAudioTracks, msg.startSec, msg.endSec, false, 0) : null;
         if ((needV && !vOut) || (needA && !aOut)) {
           window.postMessage({ source: "gramiqo-yt-main", type: "YT_GET_MSE_CLIP_RES", reqId: msg.reqId, data: null }, "*");
           return;
@@ -743,11 +975,7 @@
             source: "gramiqo-yt-main",
             type: "YT_GET_MSE_CLIP_RES",
             reqId: msg.reqId,
-            data: {
-              vBuf: vOut?.buffer || null,
-              vRes: vOut?.res || 0,
-              aBuf: aOut?.buffer || null,
-            },
+            data: { vBuf: vOut?.buffer || null, vRes: vOut?.res || 0, aBuf: aOut?.buffer || null },
           },
           "*",
           transfers
@@ -755,6 +983,33 @@
       } catch {
         window.postMessage({ source: "gramiqo-yt-main", type: "YT_GET_MSE_CLIP_RES", reqId: msg.reqId, data: null }, "*");
       }
+    } else if (msg.type === "YT_BUFFER_HD_RANGE" && msg.reqId) {
+      autoBufferHdRange(
+        msg.videoId,
+        msg.startSec,
+        msg.endSec,
+        msg.needVideo !== false,
+        msg.needAudio !== false,
+        (pct, res) => {
+          window.postMessage(
+            { source: "gramiqo-yt-main", type: "YT_BUFFER_HD_PROGRESS", reqId: msg.reqId, pct, res },
+            "*"
+          );
+        }
+      )
+        .then((data) => {
+          const transfers = [];
+          if (data?.vBuf) transfers.push(data.vBuf);
+          if (data?.aBuf) transfers.push(data.aBuf);
+          window.postMessage(
+            { source: "gramiqo-yt-main", type: "YT_BUFFER_HD_RANGE_RES", reqId: msg.reqId, data: data || null },
+            "*",
+            transfers
+          );
+        })
+        .catch(() => {
+          window.postMessage({ source: "gramiqo-yt-main", type: "YT_BUFFER_HD_RANGE_RES", reqId: msg.reqId, data: null }, "*");
+        });
     }
   });
 })();
