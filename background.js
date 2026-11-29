@@ -45,8 +45,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return false;
 
   if (msg.type === "GRAMI_PING") {
-    sendResponse({ ok: true, ver: "3.0.0" });
+    sendResponse({ ok: true, ver: "3.1.0" });
     return false;
+  }
+
+  if (msg.type === "GRAMI_YT_RESOLVE") {
+    resolveYouTubeInBg(msg.videoId).then(
+      (data) => sendResponse({ ok: Boolean(data), data }),
+      (err) => sendResponse({ ok: false, error: String(err?.message || err) })
+    );
+    return true;
   }
 
   if (msg.type === "GRAMI_GET_YT_MEDIA") {
@@ -329,6 +337,140 @@ function arrayBufferToBase64(buffer) {
     parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunk)));
   }
   return btoa(parts.join(""));
+}
+
+/* ---------------- Background YouTube InnerTube Backup Resolver ---------------- */
+
+function parseYtPlayerResponse(json, label) {
+  if (!json || json.playabilityStatus?.status !== "OK") return null;
+  const sd = json.streamingData;
+  const vd = json.videoDetails || {};
+  if (!sd) return null;
+  const hlsUrl = typeof sd.hlsManifestUrl === "string" ? sd.hlsManifestUrl : "";
+  const formats = Array.isArray(sd.formats) ? sd.formats : [];
+  const adaptive = Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats : [];
+
+  let bestVideo = null;
+  let bestVScore = -1;
+  let bestAudio = null;
+  let bestAScore = -1;
+  let bestProg = null;
+  let bestPScore = -1;
+
+  for (const f of formats) {
+    if (!f?.url) continue;
+    const h = Number(f.height) || 0;
+    const w = Number(f.width) || 0;
+    const res = w && h ? Math.min(w, h) : h || w;
+    const score = res * 100000 + (Number(f.bitrate) || 0);
+    if (score > bestPScore) {
+      bestPScore = score;
+      bestProg = { label, url: f.url, res, mime: String(f.mimeType || "video/mp4"), len: Number(f.contentLength) || 0 };
+    }
+  }
+  for (const f of adaptive) {
+    if (!f?.url) continue;
+    const mime = String(f.mimeType || "").toLowerCase();
+    const bw = Number(f.bitrate) || 0;
+    if (mime.startsWith("video/")) {
+      const w = Number(f.width) || 0;
+      const h = Number(f.height) || 0;
+      const res = w && h ? Math.min(w, h) : h || w;
+      const isAvc = mime.includes("avc1");
+      const isMp4 = mime.startsWith("video/mp4");
+      const effRes = Math.min(res, 1080);
+      const avcBonus = isAvc && res >= 1080 ? 500_000_000_000 : isAvc ? 200_000_000_000 : 0;
+      const score = avcBonus + effRes * 1_000_000_000 + (isAvc ? 80_000_000 : isMp4 ? 40_000_000 : 0) + bw;
+      if (score > bestVScore) {
+        bestVScore = score;
+        bestVideo = { url: f.url, res, mime, len: Number(f.contentLength) || 0 };
+      }
+    } else if (mime.startsWith("audio/")) {
+      const isAacMp4 = mime.startsWith("audio/mp4") || mime.includes("mp4a");
+      const score = (isAacMp4 ? 10_000_000 : 0) + bw;
+      if (score > bestAScore) {
+        bestAScore = score;
+        bestAudio = { url: f.url, mime, len: Number(f.contentLength) || 0 };
+      }
+    }
+  }
+  if (!bestVideo && !bestAudio && !bestProg && !hlsUrl) return null;
+  return {
+    label,
+    title: String(vd.title || ""),
+    duration: Number(vd.lengthSeconds) || 0,
+    hlsUrl,
+    video: bestVideo,
+    audio: bestAudio,
+    prog: bestProg,
+  };
+}
+
+async function resolveYouTubeInBg(videoId) {
+  const vid = String(videoId || "").trim();
+  if (!vid) return null;
+  const clients = [
+    {
+      label: "bg_android_vr",
+      client: { clientName: "ANDROID_VR", clientVersion: "1.61.48", deviceMake: "Oculus", deviceModel: "Quest 3", osName: "Android", osVersion: "12L", androidSdkVersion: 32, hl: "en", gl: "US" },
+    },
+    {
+      label: "bg_ios",
+      client: { clientName: "IOS", clientVersion: "20.10.4", deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iOS", osVersion: "18.3.2.22D82", hl: "en", gl: "US" },
+    },
+    {
+      label: "bg_android",
+      client: { clientName: "ANDROID", clientVersion: "20.10.38", osName: "Android", osVersion: "14", androidSdkVersion: 34, hl: "en", gl: "US" },
+    },
+  ];
+  const results = await Promise.all(
+    clients.map(async (c) => {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 6000);
+      try {
+        const r = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+          method: "POST",
+          credentials: "omit",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ videoId: vid, context: { client: c.client }, contentCheckOk: true, racyCheckOk: true }),
+          signal: ctrl.signal,
+        });
+        if (!r.ok) return null;
+        return parseYtPlayerResponse(await r.json(), c.label);
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(t);
+      }
+    })
+  );
+  let title = "";
+  let duration = 0;
+  let hlsUrl = "";
+  const directPairs = [];
+  const progressives = [];
+  for (const ex of results) {
+    if (!ex) continue;
+    if (ex.title && !title) title = ex.title;
+    if (ex.duration > duration) duration = ex.duration;
+    if (ex.hlsUrl && !hlsUrl) hlsUrl = ex.hlsUrl;
+    if (ex.video?.url && ex.audio?.url) {
+      directPairs.push({
+        label: ex.label,
+        videoUrl: ex.video.url,
+        videoRes: ex.video.res || 0,
+        videoMime: ex.video.mime || "",
+        videoLen: ex.video.len || 0,
+        audioUrl: ex.audio.url,
+        audioMime: ex.audio.mime || "",
+        audioLen: ex.audio.len || 0,
+      });
+    }
+    if (ex.prog?.url) progressives.push(ex.prog);
+  }
+  progressives.sort((a, b) => (b.res || 0) - (a.res || 0));
+  if (!hlsUrl && !directPairs.length && !progressives.length) return null;
+  return { videoId: vid, title, duration, hlsUrl, directPairs, progressives };
 }
 
 /* ---------------- Smart webRequest capture (real resolution + exact byte size) ---------------- */

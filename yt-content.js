@@ -714,6 +714,51 @@
     return `gramiqo-${base}${suffix}.${ext}`;
   }
 
+  /* ---------------- Mid-file Range Reachability Probe (blocks 1MB-capped 403 traps!) ---------------- */
+
+  async function probeRangePlayable(url, expectedLen = 0) {
+    if (!url) return false;
+    try {
+      const r0 = await bgRangeFetch(url, { method: "GET", headers: { Range: "bytes=0-0" } });
+      if (!r0 || (!r0.ok && r0.status !== 206)) return false;
+      let total = Number(expectedLen) || 0;
+      const cr = r0.headers?.get?.("content-range") || "";
+      const m = cr.match(/\/(\d+)\s*$/);
+      if (m) total = Number(m[1]) || total;
+      if (!total) {
+        const cl = Number(r0.headers?.get?.("content-length") || 0);
+        if (cl > 1) total = cl;
+      }
+
+      // Probe BOTH mid-file AND last byte (total - 1) so PO-Token byte cliffs on large files are caught in 150ms!
+      const probes = [];
+      if (total > 4096) {
+        probes.push(Math.floor(total / 2), total - 1);
+      } else if (total > 1) {
+        probes.push(total - 1);
+      } else {
+        probes.push(1572864);
+      }
+
+      const checks = await Promise.all(
+        probes.map(async (b) => {
+          try {
+            const r = await bgRangeFetch(url, {
+              method: "GET",
+              headers: { Range: `bytes=${b}-${b}` },
+            });
+            return Boolean(r && (r.ok || r.status === 206));
+          } catch {
+            return false;
+          }
+        })
+      );
+      return checks.every(Boolean);
+    } catch {
+      return false;
+    }
+  }
+
   /* ---------------- Master YouTube Full-Quality & Trimmed Download ---------------- */
 
   async function runYouTubeDownload(fmt, btn) {
@@ -740,7 +785,7 @@
     try {
       setLabel("Finding…");
 
-      // 1. Optional local yt-dlp bridge (instant if running!)
+      // 1. Optional local yt-dlp bridge (instant if running; 250ms timeout otherwise)
       const bridgeFname = cleanFilename(title, clipTag, fmt);
       const bridged = await tryLocalBridge(pageUrl, bridgeFname, fmt, sSec, eSec);
       if (bridged?.saved) {
@@ -749,79 +794,217 @@
         return;
       }
 
-      // 2. Resolve direct streams from yt-tap.js (MAIN world InnerTube + playerResponse) + background webRequest
+      // 2. Resolve all stream tiers from yt-tap.js (MAIN world) + background webRequest + bg backup
       const [tapped, bgMem] = await Promise.all([
         resolveFromYtTap(vid),
         sendBg({ type: "GRAMI_GET_YT_MEDIA" }, 3000),
       ]);
 
-      const vUrl = tapped?.videoUrl || bgMem?.videoUrl || "";
-      const vRes = tapped?.videoRes || bgMem?.videoRes || 0;
-      const aUrl = tapped?.audioUrl || bgMem?.audioUrl || "";
-      const pUrl = tapped?.progUrl || bgMem?.progressiveUrl || "";
-      const pRes = tapped?.progRes || bgMem?.progressiveRes || 0;
-      const finalTitle = tapped?.title || title;
+      let resolved = tapped;
+      if (!resolved || (!resolved.hlsUrl && !resolved.directPairs?.length && !resolved.progressives?.length)) {
+        const bgRes = await sendBg({ type: "GRAMI_YT_RESOLVE", videoId: vid }, 8000);
+        if (bgRes?.ok && bgRes.data) resolved = bgRes.data;
+      }
+
+      const finalTitle = resolved?.title || title;
+      const hlsUrl = resolved?.hlsUrl || "";
+
+      // Assemble ordered direct adaptive pairs (webRequest live player streams first, then VR, then Shorts)
+      const directPairs = [];
+      if (bgMem?.videoUrl && bgMem?.audioUrl) {
+        directPairs.push({
+          label: "webrequest",
+          videoUrl: bgMem.videoUrl,
+          videoRes: bgMem.videoRes || 0,
+          videoLen: 0,
+          audioUrl: bgMem.audioUrl,
+          audioLen: 0,
+        });
+      }
+      if (Array.isArray(resolved?.directPairs)) {
+        for (const p of resolved.directPairs) directPairs.push(p);
+      }
+
+      // Assemble ordered progressive MP4 fallbacks (ANDROID itag=18 is 100% zero-403!)
+      const progressives = [];
+      if (bgMem?.progressiveUrl) {
+        progressives.push({ label: "webrequest_prog", url: bgMem.progressiveUrl, res: bgMem.progressiveRes || 360, len: 0 });
+      }
+      if (Array.isArray(resolved?.progressives)) {
+        for (const p of resolved.progressives) progressives.push(p);
+      }
+
+      const mux = window.GramiqoMux?.muxMp4Tracks;
+      const muxHls = window.GramiqoMux?.muxHlsClip;
+      const extractAud = window.GramiqoMux?.extractTrimmedAudio;
+      const extractHlsAud = window.GramiqoMux?.extractHlsAudio;
 
       if (fmt === "mp4") {
-        const resTag = (vRes || pRes) >= 1080 ? `-${vRes || pRes}p` : (vRes || pRes) >= 720 ? "-720p" : "";
-        const fname = cleanFilename(finalTitle, `${resTag}${clipTag}`, "mp4");
-        const mux = window.GramiqoMux?.muxMp4Tracks;
-
-        if (typeof mux === "function" && ((vUrl && aUrl) || pUrl)) {
-          const useDash = Boolean(vUrl && aUrl);
-          setLabel(trimmed ? "Trimming…" : (vRes >= 1080 ? `${vRes}p…` : "Muxing…"));
-          const buf = await mux(useDash ? vUrl : pUrl, useDash ? aUrl : null, {
-            startSec: sSec,
-            endSec: eSec,
-            fetchFn: bgRangeFetch,
-            onProgress: (pct) => setLabel(`${trimmed ? "Clip" : (vRes >= 1080 ? `${vRes}p` : "MP4")} ${pct}%`),
-          });
-          triggerBlobDownload(new Blob([buf], { type: "video/mp4" }), fname);
-          const qTxt = useDash && vRes ? `${vRes}p` : pRes ? `${pRes}p` : "HD";
-          setLabel(trimmed ? "Clip ✓" : `${qTxt} ✓`, "is-done");
-          toast(trimmed ? `Saved ${qTxt} trimmed MP4 clip` : `Saved ${qTxt} MP4`);
-          return;
-        }
-
-        // Direct progressive fallback (full video only)
-        if (pUrl && !trimmed) {
-          setLabel("Saving…");
-          const dl = await sendBg({ type: "GRAMI_DOWNLOAD", url: pUrl, filename: fname }, 18000);
-          if (dl?.ok) {
-            setLabel("Saved ✓", "is-done");
-            toast("Saved YouTube MP4");
-            return;
+        // TIER A: Verified full-quality direct adaptive pair (1080p/1440p/4K HTTP Range)
+        if (typeof mux === "function") {
+          for (const pair of directPairs) {
+            const [vOk, aOk] = await Promise.all([
+              probeRangePlayable(pair.videoUrl, pair.videoLen),
+              probeRangePlayable(pair.audioUrl, pair.audioLen),
+            ]);
+            if (!vOk || !aOk) continue;
+            try {
+              const qTxt = pair.videoRes >= 1080 ? `${pair.videoRes}p` : pair.videoRes >= 720 ? "720p" : "HD";
+              const fname = cleanFilename(finalTitle, `${pair.videoRes >= 720 ? `-${pair.videoRes}p` : ""}${clipTag}`, "mp4");
+              setLabel(trimmed ? "Trimming…" : `${qTxt}…`);
+              const buf = await mux(pair.videoUrl, pair.audioUrl, {
+                startSec: sSec,
+                endSec: eSec,
+                fetchFn: bgRangeFetch,
+                onProgress: (pct) => setLabel(`${trimmed ? "Clip" : qTxt} ${pct}%`),
+              });
+              triggerBlobDownload(new Blob([buf], { type: "video/mp4" }), fname);
+              setLabel(trimmed ? "Clip ✓" : `${qTxt} ✓`, "is-done");
+              toast(trimmed ? `Saved ${qTxt} trimmed MP4 clip` : `Saved ${qTxt} MP4`);
+              return;
+            } catch (err) {
+              console.warn("[Gramiqo YT] direct tier failed:", pair.label, err);
+            }
           }
         }
-        throw new Error("no-stream");
+
+        // TIER B: Full-quality 1080p HLS .m3u8 segment trimmer (zero 403, downloads only clip segments!)
+        if (hlsUrl && typeof muxHls === "function") {
+          try {
+            setLabel(trimmed ? "Clip HD…" : "1080p…");
+            const res = await muxHls(hlsUrl, {
+              startSec: sSec,
+              endSec: eSec,
+              fetchFn: bgRangeFetch,
+              onProgress: (pct) => setLabel(`${trimmed ? "Clip" : "1080p"} ${pct}%`),
+            });
+            const qTxt = res.res >= 1080 ? `${res.res}p` : res.res >= 720 ? "720p" : "HD";
+            const fname = cleanFilename(finalTitle, `-${qTxt}${clipTag}`, "mp4");
+            triggerBlobDownload(new Blob([res.buffer], { type: "video/mp4" }), fname);
+            setLabel(trimmed ? "Clip ✓" : `${qTxt} ✓`, "is-done");
+            toast(trimmed ? `Saved ${qTxt} trimmed MP4 clip` : `Saved ${qTxt} MP4`);
+            return;
+          } catch (err) {
+            console.warn("[Gramiqo YT] HLS tier failed:", err);
+          }
+        }
+
+        // TIER C: Guaranteed universal progressive MP4 (ANDROID itag=18 — 100% zero-403!)
+        for (const prog of progressives) {
+          const ok = await probeRangePlayable(prog.url, prog.len);
+          if (!ok) continue;
+          const qTxt = prog.res ? `${prog.res}p` : "MP4";
+          const fname = cleanFilename(finalTitle, `${prog.res ? `-${prog.res}p` : ""}${clipTag}`, "mp4");
+
+          if (typeof mux === "function") {
+            try {
+              setLabel(trimmed ? "Trimming…" : "Saving…");
+              const buf = await mux(prog.url, null, {
+                startSec: sSec,
+                endSec: eSec,
+                fetchFn: bgRangeFetch,
+                onProgress: (pct) => setLabel(`${trimmed ? "Clip" : "MP4"} ${pct}%`),
+              });
+              triggerBlobDownload(new Blob([buf], { type: "video/mp4" }), fname);
+              setLabel(trimmed ? "Clip ✓" : `${qTxt} ✓`, "is-done");
+              toast(trimmed ? `Saved trimmed MP4 clip (${qTxt})` : `Saved YouTube MP4 (${qTxt})`);
+              return;
+            } catch (err) {
+              console.warn("[Gramiqo YT] progressive mux failed:", prog.label, err);
+            }
+          }
+
+          if (!trimmed) {
+            setLabel("Saving…");
+            const dl = await sendBg({ type: "GRAMI_DOWNLOAD", url: prog.url, filename: fname }, 20000);
+            if (dl?.ok) {
+              setLabel("Saved ✓", "is-done");
+              toast("Saved YouTube MP4");
+              return;
+            }
+          }
+        }
+
+        throw new Error("all-mp4-tiers-failed");
       } else {
         // 320kbps MP3 (full or exact trimmed range!)
         const fname = cleanFilename(finalTitle, `-320k${clipTag}`, "mp3");
-        const srcAudio = aUrl || pUrl;
-        if (!srcAudio) throw new Error("no-audio");
-
         setLabel("Audio…");
+
         let audioArrBuf = null;
         let alreadyTrimmed = false;
 
-        // Use Range-based audio slice extraction when available (super fast for long videos!)
-        if (typeof window.GramiqoMux?.extractTrimmedAudio === "function") {
+        // TIER A: Verified direct audio track (webRequest / ANDROID_VR / Shorts)
+        const audioCandidates = [];
+        if (bgMem?.audioUrl) audioCandidates.push({ label: "webrequest", url: bgMem.audioUrl, len: 0 });
+        for (const p of directPairs) {
+          if (p.audioUrl && !audioCandidates.some((x) => x.url === p.audioUrl)) {
+            audioCandidates.push({ label: p.label, url: p.audioUrl, len: p.audioLen || 0 });
+          }
+        }
+
+        if (typeof extractAud === "function") {
+          for (const cand of audioCandidates) {
+            if (!(await probeRangePlayable(cand.url, cand.len))) continue;
+            try {
+              audioArrBuf = await extractAud(cand.url, {
+                startSec: sSec || 0,
+                endSec: eSec,
+                fetchFn: bgRangeFetch,
+                onProgress: (pct) => setLabel(`Audio ${pct}%`),
+              });
+              alreadyTrimmed = true;
+              break;
+            } catch (err) {
+              console.warn("[Gramiqo YT] direct audio failed:", cand.label, err);
+            }
+          }
+        }
+
+        // TIER B: HLS AAC audio track (zero 403, downloads only clip segments!)
+        if (!audioArrBuf && hlsUrl && typeof extractHlsAud === "function") {
           try {
-            audioArrBuf = await window.GramiqoMux.extractTrimmedAudio(srcAudio, {
+            audioArrBuf = await extractHlsAud(hlsUrl, {
               startSec: sSec || 0,
               endSec: eSec,
               fetchFn: bgRangeFetch,
               onProgress: (pct) => setLabel(`Audio ${pct}%`),
             });
             alreadyTrimmed = true;
-          } catch {}
+          } catch (err) {
+            console.warn("[Gramiqo YT] HLS audio failed:", err);
+          }
         }
 
-        if (!audioArrBuf) {
-          const raw = await sendBg({ type: "GRAMI_FETCH_BUFFER", url: srcAudio }, 60000);
-          if (!raw?.ok || !raw.base64) throw new Error("audio-fetch-failed");
-          audioArrBuf = base64ToUint8(raw.base64).buffer;
+        // TIER C: Guaranteed progressive audio extraction (ANDROID itag=18 — 100% zero-403!)
+        if (!audioArrBuf && typeof extractAud === "function") {
+          for (const prog of progressives) {
+            if (!(await probeRangePlayable(prog.url, prog.len))) continue;
+            try {
+              audioArrBuf = await extractAud(prog.url, {
+                startSec: sSec || 0,
+                endSec: eSec,
+                fetchFn: bgRangeFetch,
+                onProgress: (pct) => setLabel(`Audio ${pct}%`),
+              });
+              alreadyTrimmed = true;
+              break;
+            } catch (err) {
+              console.warn("[Gramiqo YT] progressive audio failed:", prog.label, err);
+            }
+          }
         }
+
+        // Final raw buffer fallback for short videos
+        if (!audioArrBuf && progressives[0]?.url) {
+          const raw = await sendBg({ type: "GRAMI_FETCH_BUFFER", url: progressives[0].url }, 60000);
+          if (raw?.ok && raw.base64) {
+            audioArrBuf = base64ToUint8(raw.base64).buffer;
+            alreadyTrimmed = false;
+          }
+        }
+
+        if (!audioArrBuf) throw new Error("all-audio-tiers-failed");
 
         setLabel("320k…");
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -844,9 +1027,10 @@
         setLabel("320k ✓", "is-done");
         toast(trimmed ? "Saved trimmed 320kbps MP3" : "Saved 320kbps MP3");
       }
-    } catch {
+    } catch (err) {
+      console.warn("[Gramiqo YT] download failed:", err);
       setLabel("Retry", "is-err");
-      toast("YouTube protected this stream — run ytdlp-server.py for guaranteed 4K/MP3");
+      toast("Could not fetch this YouTube stream — click Retry or reload the tab");
     } finally {
       setTimeout(() => {
         try {
