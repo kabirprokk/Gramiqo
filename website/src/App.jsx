@@ -17,7 +17,7 @@ import { InteractivePreview } from "./components/InteractivePreview.jsx";
 import { WebDownloader } from "./components/WebDownloader.jsx";
 
 const ZIP_URL = "/gramiqo-extension.zip";
-const ZIP_FILENAME = "Gramiqo-v2.3.0.zip";
+const ZIP_FILENAME = "Gramiqo-v3.0.0.zip";
 const REPO_URL = "https://github.com/kabirprokk/Gramiqo";
 const ISSUE_URL = "https://github.com/kabirprokk/Gramiqo/issues/new";
 const EASE = [0.22, 1, 0.36, 1];
@@ -245,12 +245,13 @@ export default function App() {
             transition={{ duration: 0.42, ease: EASE }}
           >
             <h1 className="text-[40px] font-medium leading-[1.06] tracking-[-0.03em] text-[var(--ink)] sm:text-[56px]">
-              One-click video saves and mobile search for Instagram
+              One-click video saves and clip trimming for Instagram &amp; YouTube
             </h1>
 
             <p className="mt-5 max-w-[34rem] text-[18px] leading-[1.55] text-[var(--ink-2)]">
-              Gramiqo puts full-quality 1080p MP4 and 320kbps MP3 buttons directly on every desktop
-              video, and brings an open 5-column live video grid right into Instagram Search.
+              Save full-quality 1080p+ MP4 and 320kbps MP3 on Instagram and YouTube, drag a
+              2-handle trim bar to clip any exact segment, scrub Reels freely, and browse an open
+              5-column Instagram video search.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -286,11 +287,12 @@ export default function App() {
         <div className="mx-auto max-w-[1200px] px-6">
           <div className="max-w-lg">
             <h2 className="text-[32px] font-medium leading-[1.15] tracking-[-0.02em] text-[var(--ink)]">
-              Built for two jobs only
+              Instagram &amp; YouTube, zero bloat
             </h2>
             <p className="mt-3 text-[15px] leading-[1.6] text-[var(--ink-2)]">
-              Everything unrelated was removed. No sidebars, no fake assistants, and no background
-              user-agent hacks that break your feed.
+              Only the tools you actually use: full-quality MP4 &amp; 320kbps MP3 downloads,
+              2-handle YouTube clip trimming, a minimal Reel time bar, and 5-column Instagram
+              video search.
             </p>
           </div>
 
@@ -404,7 +406,7 @@ export default function App() {
               download={ZIP_FILENAME}
               className="text-[14px] font-medium text-[var(--accent)] transition-opacity duration-150 hover:opacity-80"
             >
-              Download Gramiqo v2.3.0 ZIP →
+              Download Gramiqo v3.0.0 ZIP →
             </a>
           </div>
 
@@ -413,7 +415,7 @@ export default function App() {
               <div className="font-mono text-[12px] text-[var(--ink-3)] tabular-nums">01</div>
               <h3 className="mt-2 text-[16px] font-medium text-[var(--ink)]">Download and unzip</h3>
               <p className="mt-2 text-[14px] leading-[1.6] text-[var(--ink-2)]">
-                Download the Gramiqo v2.3.0 ZIP package and extract the folder to your computer.
+                Download the Gramiqo v3.0.0 ZIP package and extract the folder to your computer.
               </p>
             </div>
 
@@ -492,7 +494,7 @@ export default function App() {
           <div className="flex items-center gap-2.5 text-[14px]">
             <BrandMark size={22} />
             <span className="font-medium text-[var(--ink)]">Gramiqo</span>
-            <span className="font-mono text-[12px] text-[var(--ink-3)]">v2.3.0 · MIT</span>
+            <span className="font-mono text-[12px] text-[var(--ink-3)]">v3.0.0 · MIT</span>
           </div>
           <div className="flex items-center gap-6 text-[13px] text-[var(--ink-2)]">
             <a href="/d.html" className="transition-colors duration-150 hover:text-[var(--ink)]">

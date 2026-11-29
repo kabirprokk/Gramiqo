@@ -1,9 +1,10 @@
-// Gramiqo v2.3 — popup.js
+// Gramiqo v3.0 — popup.js
 const DEFAULTS = {
   downloadBtn: true,
   showMp3: true,
   videoScrubber: true,
   videoSearch: true,
+  ytEnabled: true,
 };
 
 document.addEventListener("DOMContentLoaded", async () => {

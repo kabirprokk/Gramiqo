@@ -22,6 +22,9 @@ DOWNLOADS = os.path.join(os.path.expanduser("~"), "Downloads", "Gramiqo")
 ALLOWED_ORIGINS = {
     "https://www.instagram.com",
     "https://instagram.com",
+    "https://www.youtube.com",
+    "https://youtube.com",
+    "https://m.youtube.com",
     "https://gramiqo.vercel.app",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
@@ -39,13 +42,19 @@ def safe_filename(name: str, fmt: str = "mp4"):
     return f"{name}.{ext}"
 
 
-def valid_ig_url(url: str) -> bool:
+def valid_media_url(url: str) -> bool:
     try:
         p = urllib.parse.urlparse(url)
         if p.scheme not in ("http", "https"):
             return False
         host = (p.netloc or "").lower()
-        return host == "instagram.com" or host.endswith(".instagram.com")
+        return (
+            host == "instagram.com"
+            or host.endswith(".instagram.com")
+            or host == "youtube.com"
+            or host.endswith(".youtube.com")
+            or host == "youtu.be"
+        )
     except Exception:
         return False
 
@@ -98,7 +107,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(400, {"ok": False, "error": "bad-json"})
 
         url = str(payload.get("url") or "")
-        if not valid_ig_url(url):
+        if not valid_media_url(url):
             return self._json(400, {"ok": False, "error": "bad-url"})
 
         fmt = "mp3" if str(payload.get("format") or "").lower() == "mp3" else "mp4"
@@ -113,10 +122,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 {"ok": False, "saved": False, "error": "yt-dlp not on PATH (pip install yt-dlp)"},
             )
 
+        # Optional clip trimming (*start-end in seconds)
+        trim_flags = []
+        try:
+            st = payload.get("start")
+            en = payload.get("end")
+            if st is not None and en is not None:
+                st_f = max(0.0, float(st))
+                en_f = float(en)
+                if en_f > st_f + 0.25:
+                    trim_flags = ["--download-sections", f"*{st_f:.2f}-{en_f:.2f}", "--force-keyframes-at-cuts"]
+        except Exception:
+            trim_flags = []
+
         if fmt == "mp3":
-            base_flags = ["-x", "--audio-format", "mp3", "--audio-quality", "0", "--no-playlist", "-o", out]
+            base_flags = ["-x", "--audio-format", "mp3", "--audio-quality", "0", "--no-playlist", *trim_flags, "-o", out]
         else:
-            base_flags = ["-f", "bv*+ba/b", "--merge-output-format", "mp4", "--no-playlist", "-o", out]
+            base_flags = ["-f", "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b", "--merge-output-format", "mp4", "--no-playlist", *trim_flags, "-o", out]
 
         cmds = [
             [ytdlp, "--cookies-from-browser", "chrome", *base_flags, url],

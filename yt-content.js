@@ -1,0 +1,862 @@
+/* Gramiqo v3.0.0 — yt-content.js
+   Clean, minimal YouTube Full-Quality MP4 + 320kbps MP3 Downloader with
+   a tactile 2-handle draggable trim bar (choose any exact segment to download).
+   Works on both YouTube Watch pages (/watch?v=...) and YouTube Shorts (/shorts/...).
+*/
+(() => {
+  "use strict";
+
+  const ic = (name, size) =>
+    window.GramiqoIcons ? window.GramiqoIcons.svg(name, size || 14) : "";
+
+  const BRIDGE_URL = "http://127.0.0.1:8765/gramiqo";
+  const DEFAULTS = { ytEnabled: true, showMp3: true };
+
+  let settings = { ...DEFAULTS };
+  let currentVid = "";
+  let duration = 0;
+  let trimStart = 0;
+  let trimEnd = 0;
+  let loopPreview = false;
+  let busy = false;
+  let tickId = 0;
+  let shortsTrimOpen = false;
+
+  const pendingResolves = new Map();
+
+  init().catch(() => {});
+
+  async function init() {
+    try {
+      const s = await chrome.storage.sync.get(DEFAULTS);
+      settings = { ...DEFAULTS, ...s };
+    } catch {}
+
+    try {
+      chrome.storage.onChanged.addListener((c, area) => {
+        if (area !== "sync") return;
+        if (c.ytEnabled) settings.ytEnabled = c.ytEnabled.newValue !== false;
+        if (c.showMp3) settings.showMp3 = c.showMp3.newValue !== false;
+        if (!settings.ytEnabled) unmountAll();
+        else syncUi();
+      });
+    } catch {}
+
+    window.addEventListener("message", (ev) => {
+      if (ev.source !== window) return;
+      const msg = ev.data;
+      if (msg?.source === "gramiqo-yt-main" && msg.type === "YT_RESOLVE_RES" && msg.reqId) {
+        const entry = pendingResolves.get(msg.reqId);
+        if (entry) {
+          pendingResolves.delete(msg.reqId);
+          entry.resolve(msg.data || null);
+        }
+      }
+    });
+
+    if (!settings.ytEnabled) return;
+
+    window.addEventListener("yt-navigate-finish", () => {
+      resetForNewVideo();
+      setTimeout(syncUi, 200);
+    });
+    window.addEventListener("resize", () => syncShortsPos(), { passive: true });
+    window.addEventListener("scroll", () => syncShortsPos(), { passive: true, capture: true });
+
+    setInterval(() => {
+      if (!document.hidden && settings.ytEnabled) syncUi();
+    }, 650);
+
+    setTimeout(syncUi, 350);
+  }
+
+  function unmountAll() {
+    document.getElementById("gq-yt-bar")?.remove();
+    document.getElementById("gq-yt-shorts-root")?.remove();
+    stopTick();
+  }
+
+  function getVideoId() {
+    const p = location.pathname || "";
+    if (p.startsWith("/shorts/")) {
+      const m = p.match(/^\/shorts\/([A-Za-z0-9_-]{8,15})/);
+      return m ? m[1] : "";
+    }
+    if (p === "/watch") {
+      return new URLSearchParams(location.search).get("v") || "";
+    }
+    return "";
+  }
+
+  function isShorts() {
+    return (location.pathname || "").startsWith("/shorts/");
+  }
+
+  function getActiveVideo() {
+    if (isShorts()) {
+      const vids = [...document.querySelectorAll("ytd-reel-video-renderer video, #shorts-player video, video")];
+      let best = null;
+      let bestScore = -1;
+      for (const v of vids) {
+        const r = v.getBoundingClientRect();
+        if (r.width < 180 || r.height < 220) continue;
+        if (r.bottom < 0 || r.top > window.innerHeight) continue;
+        const visH = Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top);
+        const score = visH * r.width + (!v.paused ? 200000 : 0);
+        if (score > bestScore) {
+          bestScore = score;
+          best = v;
+        }
+      }
+      return best;
+    }
+    return (
+      document.querySelector("#movie_player video.html5-main-video") ||
+      document.querySelector("ytd-player video") ||
+      document.querySelector("video")
+    );
+  }
+
+  function isYtDark() {
+    if (document.documentElement.hasAttribute("dark")) return true;
+    try {
+      const bg = getComputedStyle(document.body).backgroundColor || "";
+      const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (m) return 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]) < 130;
+    } catch {}
+    return true;
+  }
+
+  function resetForNewVideo() {
+    const vid = getVideoId();
+    if (vid !== currentVid) {
+      currentVid = vid;
+      duration = 0;
+      trimStart = 0;
+      trimEnd = 0;
+      loopPreview = false;
+      shortsTrimOpen = false;
+    }
+  }
+
+  function isTrimmed() {
+    if (!duration || duration <= 0.5) return false;
+    return trimStart > 0.2 || trimEnd < duration - 0.2;
+  }
+
+  /* ---------------- Mount & Sync UI (Watch Dock + Shorts Floating Pill) ---------------- */
+
+  function syncUi() {
+    if (!settings.ytEnabled) {
+      unmountAll();
+      return;
+    }
+    const vid = getVideoId();
+    if (!vid) {
+      unmountAll();
+      return;
+    }
+    if (vid !== currentVid) resetForNewVideo();
+
+    const videoEl = getActiveVideo();
+    if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0.5) {
+      if (Math.abs(videoEl.duration - duration) > 0.5) {
+        const wasUntrimmed = !duration || !isTrimmed();
+        duration = videoEl.duration;
+        if (wasUntrimmed || trimEnd <= 0 || trimEnd > duration) {
+          trimStart = 0;
+          trimEnd = duration;
+        }
+      }
+    }
+
+    if (isShorts()) {
+      document.getElementById("gq-yt-bar")?.remove();
+      ensureShortsUi(videoEl);
+    } else {
+      document.getElementById("gq-yt-shorts-root")?.remove();
+      ensureWatchDock();
+    }
+    ensureTick();
+  }
+
+  function ensureWatchDock() {
+    const host =
+      document.querySelector("#below") ||
+      document.querySelector("#primary-inner") ||
+      document.querySelector("ytd-watch-metadata")?.parentElement;
+    if (!host) return;
+
+    let bar = document.getElementById("gq-yt-bar");
+    if (!bar || !bar.isConnected) {
+      bar = buildBarElement("watch");
+      const meta = host.querySelector("ytd-watch-metadata, #info, #title");
+      if (meta && meta.parentElement === host) meta.before(bar);
+      else host.prepend(bar);
+    }
+
+    bar.classList.toggle("is-light", !isYtDark());
+    const mp3Btn = bar.querySelector("[data-gq-yt='mp3']");
+    if (mp3Btn) mp3Btn.style.display = settings.showMp3 ? "" : "none";
+    updateBarReadout(bar);
+  }
+
+  function ensureShortsUi(videoEl) {
+    if (!videoEl) {
+      document.getElementById("gq-yt-shorts-root")?.remove();
+      return;
+    }
+    let root = document.getElementById("gq-yt-shorts-root");
+    if (!root || !root.isConnected) {
+      root = document.createElement("div");
+      root.id = "gq-yt-shorts-root";
+
+      const pill = document.createElement("div");
+      pill.className = "gq-yt-pill";
+      pill.innerHTML = `
+        <button type="button" class="gq-yt-pbtn gq-yt-mp4" data-gq-yt="mp4" title="Download full-quality MP4">${ic("download", 13)}<span>MP4</span></button>
+        <span class="gq-yt-sep"></span>
+        <button type="button" class="gq-yt-pbtn gq-yt-mp3" data-gq-yt="mp3" title="Download 320kbps MP3">${ic("music", 13)}<span>MP3</span></button>
+        <span class="gq-yt-sep"></span>
+        <button type="button" class="gq-yt-pbtn gq-yt-trim-tgl" data-gq-yt="toggle-trim" title="Trim video range">Trim</button>`;
+      bindDownloadButtons(pill);
+
+      const dock = buildBarElement("shorts");
+      dock.classList.add("is-shorts-dock");
+
+      root.append(pill, dock);
+      document.documentElement.appendChild(root);
+    }
+
+    const mp3Btn = root.querySelector("[data-gq-yt='mp3']");
+    if (mp3Btn) mp3Btn.style.display = settings.showMp3 ? "" : "none";
+    const dock = root.querySelector(".is-shorts-dock");
+    if (dock) {
+      dock.classList.toggle("is-open", shortsTrimOpen);
+      updateBarReadout(dock);
+    }
+    syncShortsPos();
+  }
+
+  function syncShortsPos() {
+    const root = document.getElementById("gq-yt-shorts-root");
+    if (!root || !root.isConnected) return;
+    const videoEl = getActiveVideo();
+    if (!videoEl) return;
+    const r = videoEl.getBoundingClientRect();
+    const pill = root.querySelector(".gq-yt-pill");
+    const dock = root.querySelector(".is-shorts-dock");
+
+    if (pill) {
+      const pw = pill.offsetWidth || 184;
+      const left = Math.max(r.left + 10, r.right - 12 - pw);
+      const top = Math.max(12, r.top + 14);
+      pill.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+    }
+    if (dock) {
+      const w = Math.max(240, Math.min(r.width - 20, 440));
+      const left = r.left + (r.width - w) / 2;
+      const top = Math.min(window.innerHeight - 108, r.bottom - 98);
+      dock.style.width = `${Math.round(w)}px`;
+      dock.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+    }
+  }
+
+  /* ---------------- Build Minimal 2-Handle Draggable Trimmer Bar ---------------- */
+
+  function buildBarElement(mode) {
+    const bar = document.createElement("div");
+    if (mode === "watch") bar.id = "gq-yt-bar";
+    bar.className = "gq-yt-bar";
+
+    bar.innerHTML = `
+      <div class="gq-yt-head">
+        <div class="gq-yt-info">
+          <span class="gq-yt-mark" aria-hidden="true">G</span>
+          <span class="gq-yt-range" data-gq-range>0:00 → 0:00 · Full</span>
+          <div class="gq-yt-micro">
+            <button type="button" class="gq-yt-mbtn" data-gq-act="in" title="Set start at current time">In</button>
+            <button type="button" class="gq-yt-mbtn" data-gq-act="out" title="Set end at current time">Out</button>
+            <button type="button" class="gq-yt-mbtn" data-gq-act="preview" title="Loop selected clip">Preview</button>
+            <button type="button" class="gq-yt-mbtn gq-yt-reset" data-gq-act="reset" title="Reset to full video">Reset</button>
+          </div>
+        </div>
+        ${
+          mode === "watch"
+            ? `<div class="gq-yt-actions">
+                 <button type="button" class="gq-yt-dl gq-yt-dl-mp4" data-gq-yt="mp4" title="Download full-quality MP4">${ic("download", 13)}<span>MP4</span></button>
+                 <button type="button" class="gq-yt-dl gq-yt-dl-mp3" data-gq-yt="mp3" title="Download 320kbps MP3">${ic("music", 13)}<span>MP3</span></button>
+               </div>`
+            : `<button type="button" class="gq-yt-mbtn" data-gq-yt="toggle-trim">Done</button>`
+        }
+      </div>
+      <div class="gq-yt-track-wrap" data-gq-track-wrap>
+        <div class="gq-yt-rail" data-gq-rail>
+          <div class="gq-yt-sel" data-gq-sel></div>
+          <div class="gq-yt-playhead" data-gq-playhead></div>
+          <div class="gq-yt-handle gq-yt-h-start" data-gq-handle="start" role="slider" tabindex="0" aria-label="Clip start">
+            <span class="gq-yt-htip" data-gq-tip="start">0:00</span>
+          </div>
+          <div class="gq-yt-handle gq-yt-h-end" data-gq-handle="end" role="slider" tabindex="0" aria-label="Clip end">
+            <span class="gq-yt-htip" data-gq-tip="end">0:00</span>
+          </div>
+        </div>
+      </div>`;
+
+    bindDownloadButtons(bar);
+    bindTrimmerInteractions(bar);
+    return bar;
+  }
+
+  function bindDownloadButtons(container) {
+    container.addEventListener("click", (e) => {
+      const btn = e.target.closest?.("[data-gq-yt]");
+      if (!btn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const act = btn.dataset.gqYt;
+      if (act === "toggle-trim") {
+        shortsTrimOpen = !shortsTrimOpen;
+        const dock = document.querySelector("#gq-yt-shorts-root .is-shorts-dock");
+        if (dock) {
+          dock.classList.toggle("is-open", shortsTrimOpen);
+          updateBarReadout(dock);
+        }
+        syncShortsPos();
+        return;
+      }
+      if (act === "mp4" || act === "mp3") {
+        runYouTubeDownload(act, btn);
+      }
+    });
+  }
+
+  function bindTrimmerInteractions(bar) {
+    // Micro buttons: In / Out / Preview / Reset
+    bar.addEventListener("click", (e) => {
+      const actBtn = e.target.closest?.("[data-gq-act]");
+      if (!actBtn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const act = actBtn.dataset.gqAct;
+      const v = getActiveVideo();
+      const dur = duration || v?.duration || 0;
+      if (!dur || !Number.isFinite(dur)) return;
+
+      if (act === "in" && v) {
+        trimStart = Math.max(0, Math.min(v.currentTime || 0, trimEnd - 0.5));
+        updateBarReadout(bar);
+      } else if (act === "out" && v) {
+        trimEnd = Math.min(dur, Math.max(v.currentTime || dur, trimStart + 0.5));
+        updateBarReadout(bar);
+      } else if (act === "reset") {
+        trimStart = 0;
+        trimEnd = dur;
+        loopPreview = false;
+        updateBarReadout(bar);
+      } else if (act === "preview" && v) {
+        loopPreview = !loopPreview;
+        if (loopPreview) {
+          v.currentTime = trimStart;
+          v.play().catch(() => {});
+        }
+        updateBarReadout(bar);
+      }
+    });
+
+    const rail = bar.querySelector("[data-gq-rail]");
+    const trackWrap = bar.querySelector("[data-gq-track-wrap]");
+    if (!rail || !trackWrap) return;
+
+    let activeDrag = null; // "start" | "end" | null
+
+    const timeFromX = (clientX) => {
+      const r = rail.getBoundingClientRect();
+      const dur = duration || getActiveVideo()?.duration || 0;
+      if (!r.width || !dur) return 0;
+      const pct = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+      return pct * dur;
+    };
+
+    const applyDrag = (clientX) => {
+      const dur = duration || getActiveVideo()?.duration || 0;
+      if (!dur || !activeDrag) return;
+      const t = timeFromX(clientX);
+      const minSpan = Math.min(0.5, dur * 0.05);
+      if (activeDrag === "start") {
+        trimStart = Math.max(0, Math.min(t, trimEnd - minSpan));
+        const v = getActiveVideo();
+        if (v) try { v.currentTime = trimStart; } catch {}
+      } else {
+        trimEnd = Math.min(dur, Math.max(t, trimStart + minSpan));
+        const v = getActiveVideo();
+        if (v) try { v.currentTime = trimEnd; } catch {}
+      }
+      updateBarReadout(bar);
+    };
+
+    trackWrap.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const handle = e.target.closest?.("[data-gq-handle]");
+      if (handle) {
+        activeDrag = handle.dataset.gqHandle;
+      } else {
+        // Click near closer handle if outside selection, or seek video if inside selection
+        const t = timeFromX(e.clientX);
+        const distStart = Math.abs(t - trimStart);
+        const distEnd = Math.abs(t - trimEnd);
+        if (t < trimStart || t > trimEnd) {
+          activeDrag = distStart <= distEnd ? "start" : "end";
+        } else {
+          const v = getActiveVideo();
+          if (v) try { v.currentTime = t; } catch {}
+          return;
+        }
+      }
+
+      bar.classList.add("is-dragging", activeDrag === "start" ? "drag-start" : "drag-end");
+      try { trackWrap.setPointerCapture(e.pointerId); } catch {}
+      applyDrag(e.clientX);
+    });
+
+    trackWrap.addEventListener("pointermove", (e) => {
+      if (!activeDrag) return;
+      e.preventDefault();
+      e.stopPropagation();
+      applyDrag(e.clientX);
+    });
+
+    const stopDrag = (e) => {
+      if (!activeDrag) return;
+      e.preventDefault();
+      e.stopPropagation();
+      activeDrag = null;
+      bar.classList.remove("is-dragging", "drag-start", "drag-end");
+      try { trackWrap.releasePointerCapture(e.pointerId); } catch {}
+    };
+
+    trackWrap.addEventListener("pointerup", stopDrag);
+    trackWrap.addEventListener("pointercancel", stopDrag);
+  }
+
+  function updateBarReadout(bar) {
+    if (!bar) return;
+    const dur = duration || getActiveVideo()?.duration || 0;
+    const s = dur > 0 ? Math.max(0, Math.min(trimStart, dur)) : 0;
+    const e = dur > 0 ? Math.max(s, Math.min(trimEnd || dur, dur)) : 0;
+    const trimmed = dur > 0.5 && (s > 0.2 || e < dur - 0.2);
+
+    const sPct = dur > 0 ? (s / dur) * 100 : 0;
+    const ePct = dur > 0 ? (e / dur) * 100 : 100;
+
+    const sel = bar.querySelector("[data-gq-sel]");
+    const hStart = bar.querySelector("[data-gq-handle='start']");
+    const hEnd = bar.querySelector("[data-gq-handle='end']");
+    const tStart = bar.querySelector("[data-gq-tip='start']");
+    const tEnd = bar.querySelector("[data-gq-tip='end']");
+    const rangeEl = bar.querySelector("[data-gq-range]");
+    const resetBtn = bar.querySelector("[data-gq-act='reset']");
+    const prevBtn = bar.querySelector("[data-gq-act='preview']");
+    const mp4Span = bar.querySelector("[data-gq-yt='mp4'] span");
+    const mp3Span = bar.querySelector("[data-gq-yt='mp3'] span");
+
+    if (sel) {
+      sel.style.left = `${sPct.toFixed(3)}%`;
+      sel.style.width = `${Math.max(0, ePct - sPct).toFixed(3)}%`;
+    }
+    if (hStart) hStart.style.left = `${sPct.toFixed(3)}%`;
+    if (hEnd) hEnd.style.left = `${ePct.toFixed(3)}%`;
+    if (tStart) tStart.textContent = fmtTime(s);
+    if (tEnd) tEnd.textContent = fmtTime(e);
+
+    if (rangeEl) {
+      const span = Math.max(0, e - s);
+      rangeEl.textContent = dur > 0
+        ? trimmed
+          ? `${fmtTime(s)} → ${fmtTime(e)} · ${fmtTime(span)} clip`
+          : `${fmtTime(0)} → ${fmtTime(dur)} · Full`
+        : "Loading timeline…";
+    }
+    if (resetBtn) resetBtn.style.display = trimmed ? "" : "none";
+    if (prevBtn) prevBtn.classList.toggle("is-active", loopPreview);
+
+    if (!busy) {
+      if (mp4Span) mp4Span.textContent = trimmed ? "Clip MP4" : "MP4";
+      if (mp3Span) mp3Span.textContent = trimmed ? "Clip MP3" : "MP3";
+    }
+  }
+
+  function ensureTick() {
+    if (tickId) return;
+    const step = () => {
+      tickId = 0;
+      if (document.hidden || !settings.ytEnabled) return;
+      const v = getActiveVideo();
+      const bar = document.getElementById("gq-yt-bar") || document.querySelector("#gq-yt-shorts-root .is-shorts-dock");
+      if (v && bar && Number.isFinite(v.duration) && v.duration > 0.5) {
+        if (Math.abs(v.duration - duration) > 0.5) {
+          const wasFull = !duration || !isTrimmed();
+          duration = v.duration;
+          if (wasFull) {
+            trimStart = 0;
+            trimEnd = duration;
+          }
+          updateBarReadout(bar);
+        }
+        const pct = Math.max(0, Math.min(100, ((v.currentTime || 0) / duration) * 100));
+        const ph = bar.querySelector("[data-gq-playhead]");
+        if (ph) ph.style.left = `${pct.toFixed(3)}%`;
+
+        // Loop preview strictly inside [trimStart, trimEnd]
+        if (loopPreview && !v.paused && v.currentTime >= trimEnd - 0.08) {
+          v.currentTime = trimStart;
+        }
+      }
+      tickId = requestAnimationFrame(step);
+    };
+    tickId = requestAnimationFrame(step);
+  }
+
+  function stopTick() {
+    if (tickId) {
+      cancelAnimationFrame(tickId);
+      tickId = 0;
+    }
+  }
+
+  /* ---------------- Background Range Fetch Adapter for Mediabunny UrlSource ---------------- */
+
+  function sendBg(msg, timeoutMs = 45000) {
+    return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) { done = true; resolve(null); }
+      }, timeoutMs);
+      try {
+        chrome.runtime.sendMessage(msg, (res) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          if (chrome.runtime.lastError) resolve(null);
+          else resolve(res || null);
+        });
+      } catch {
+        clearTimeout(timer);
+        resolve(null);
+      }
+    });
+  }
+
+  function base64ToUint8(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  // WHATWG-compatible fetchFn backed by background.js GRAMI_FETCH_RANGE (zero CORS on googlevideo.com!)
+  async function bgRangeFetch(input, init = {}) {
+    const url = typeof input === "string" ? input : input?.url || "";
+    const method = String(init?.method || "GET").toUpperCase();
+    let rangeHeader = "";
+    if (init?.headers) {
+      if (typeof init.headers.get === "function") rangeHeader = init.headers.get("range") || init.headers.get("Range") || "";
+      else rangeHeader = init.headers.Range || init.headers.range || "";
+    }
+    const r = await sendBg({ type: "GRAMI_FETCH_RANGE", url, rangeHeader, method }, 45000);
+    if (!r || !r.ok) {
+      throw new Error(r?.error || "range-fetch-failed");
+    }
+    const bytes = r.base64 ? base64ToUint8(r.base64) : new Uint8Array(0);
+    const headers = new Headers();
+    if (r.contentRange) headers.set("Content-Range", r.contentRange);
+    if (r.contentLength) headers.set("Content-Length", r.contentLength);
+    if (r.contentType) headers.set("Content-Type", r.contentType);
+    if (r.acceptRanges) headers.set("Accept-Ranges", r.acceptRanges);
+    return new Response(method === "HEAD" ? null : bytes, { status: r.status || 200, headers });
+  }
+
+  function resolveFromYtTap(videoId) {
+    return new Promise((resolve) => {
+      const reqId = "ytr_" + Math.random().toString(36).slice(2) + "_" + Date.now();
+      let done = false;
+      const finish = (data) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        pendingResolves.delete(reqId);
+        resolve(data);
+      };
+      const timer = setTimeout(() => finish(null), 9000);
+      pendingResolves.set(reqId, { resolve: finish });
+      window.postMessage({ source: "gramiqo-yt-cs", type: "YT_RESOLVE", reqId, videoId }, "*");
+    });
+  }
+
+  async function tryLocalBridge(videoUrl, filename, format, startSec, endSec) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 350);
+      const ping = await fetch(BRIDGE_URL, { method: "GET", signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!ping.ok) return null;
+      const body = { url: videoUrl, filename, format };
+      if (startSec != null && endSec != null && endSec > startSec + 0.25) {
+        body.start = Number(startSec.toFixed(2));
+        body.end = Number(endSec.toFixed(2));
+      }
+      const res = await fetch(BRIDGE_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      return json?.saved ? json : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /* ---------------- On-device 320kbps MP3 Encoder ---------------- */
+
+  function floatTo16BitPCM(f32) {
+    const out = new Int16Array(f32.length);
+    for (let i = 0; i < f32.length; i++) {
+      const s = Math.max(-1, Math.min(1, f32[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+
+  async function encodeMp3(audioBuffer, kbps = 320, sliceStart = 0, sliceEnd = null, onPct = null) {
+    const lame = window.lamejs || (typeof lamejs !== "undefined" ? lamejs : null);
+    if (!lame || typeof lame.Mp3Encoder !== "function") throw new Error("mp3-encoder-missing");
+
+    const sr = audioBuffer.sampleRate || 44100;
+    const ch = Math.min(2, audioBuffer.numberOfChannels || 1);
+    const sIdx = Math.max(0, Math.floor(sliceStart * sr));
+    const eIdx = sliceEnd != null ? Math.min(audioBuffer.length, Math.ceil(sliceEnd * sr)) : audioBuffer.length;
+    const left = floatTo16BitPCM(audioBuffer.getChannelData(0).subarray(sIdx, eIdx));
+    const right = ch > 1 ? floatTo16BitPCM(audioBuffer.getChannelData(1).subarray(sIdx, eIdx)) : null;
+
+    const enc = new lame.Mp3Encoder(ch, sr, kbps);
+    const block = 1152;
+    const chunks = [];
+    for (let i = 0; i < left.length; i += block) {
+      const l = left.subarray(i, i + block);
+      const buf = ch > 1 ? enc.encodeBuffer(l, right.subarray(i, i + block)) : enc.encodeBuffer(l);
+      if (buf && buf.length) chunks.push(new Uint8Array(buf));
+      if (i % (block * 120) === 0) {
+        onPct?.(Math.min(98, Math.round((i / Math.max(1, left.length)) * 100)));
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+    const tail = enc.flush();
+    if (tail && tail.length) chunks.push(new Uint8Array(tail));
+    return new Blob(chunks, { type: "audio/mpeg" });
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    const u = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = u;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(u); } catch {} }, 30000);
+  }
+
+  function cleanFilename(title, suffix, ext) {
+    const base = String(title || "youtube-video")
+      .replace(/[\\/:*?"<>|#]+/g, "")
+      .replace(/\s+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^[.-]+|[.-]+$/g, "")
+      .slice(0, 72) || "youtube-video";
+    return `gramiqo-${base}${suffix}.${ext}`;
+  }
+
+  /* ---------------- Master YouTube Full-Quality & Trimmed Download ---------------- */
+
+  async function runYouTubeDownload(fmt, btn) {
+    if (busy) return;
+    const vid = getVideoId();
+    if (!vid) return;
+
+    busy = true;
+    const origHtml = btn.innerHTML;
+    const setLabel = (txt, cls = "is-loading") => {
+      btn.classList.remove("is-loading", "is-done", "is-err");
+      if (cls) btn.classList.add(cls);
+      const sp = cls === "is-loading" ? `<span class="gq-yt-spin"></span>` : "";
+      btn.innerHTML = `${sp}<span>${txt}</span>`;
+    };
+
+    const trimmed = isTrimmed();
+    const sSec = trimmed ? trimStart : null;
+    const eSec = trimmed ? trimEnd : null;
+    const clipTag = trimmed ? `-${fmtTimeFile(trimStart)}_to_${fmtTimeFile(trimEnd)}` : "";
+    const pageUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}`;
+    const title = (document.title || "").replace(/\s*-\s*YouTube\s*$/i, "").trim() || vid;
+
+    try {
+      setLabel("Finding…");
+
+      // 1. Optional local yt-dlp bridge (instant if running!)
+      const bridgeFname = cleanFilename(title, clipTag, fmt);
+      const bridged = await tryLocalBridge(pageUrl, bridgeFname, fmt, sSec, eSec);
+      if (bridged?.saved) {
+        setLabel("Saved ✓", "is-done");
+        toast(trimmed ? `Saved trimmed ${fmt.toUpperCase()} via yt-dlp` : `Saved full-quality ${fmt.toUpperCase()}`);
+        return;
+      }
+
+      // 2. Resolve direct streams from yt-tap.js (MAIN world InnerTube + playerResponse) + background webRequest
+      const [tapped, bgMem] = await Promise.all([
+        resolveFromYtTap(vid),
+        sendBg({ type: "GRAMI_GET_YT_MEDIA" }, 3000),
+      ]);
+
+      const vUrl = tapped?.videoUrl || bgMem?.videoUrl || "";
+      const vRes = tapped?.videoRes || bgMem?.videoRes || 0;
+      const aUrl = tapped?.audioUrl || bgMem?.audioUrl || "";
+      const pUrl = tapped?.progUrl || bgMem?.progressiveUrl || "";
+      const pRes = tapped?.progRes || bgMem?.progressiveRes || 0;
+      const finalTitle = tapped?.title || title;
+
+      if (fmt === "mp4") {
+        const resTag = (vRes || pRes) >= 1080 ? `-${vRes || pRes}p` : (vRes || pRes) >= 720 ? "-720p" : "";
+        const fname = cleanFilename(finalTitle, `${resTag}${clipTag}`, "mp4");
+        const mux = window.GramiqoMux?.muxMp4Tracks;
+
+        if (typeof mux === "function" && ((vUrl && aUrl) || pUrl)) {
+          const useDash = Boolean(vUrl && aUrl);
+          setLabel(trimmed ? "Trimming…" : (vRes >= 1080 ? `${vRes}p…` : "Muxing…"));
+          const buf = await mux(useDash ? vUrl : pUrl, useDash ? aUrl : null, {
+            startSec: sSec,
+            endSec: eSec,
+            fetchFn: bgRangeFetch,
+            onProgress: (pct) => setLabel(`${trimmed ? "Clip" : (vRes >= 1080 ? `${vRes}p` : "MP4")} ${pct}%`),
+          });
+          triggerBlobDownload(new Blob([buf], { type: "video/mp4" }), fname);
+          const qTxt = useDash && vRes ? `${vRes}p` : pRes ? `${pRes}p` : "HD";
+          setLabel(trimmed ? "Clip ✓" : `${qTxt} ✓`, "is-done");
+          toast(trimmed ? `Saved ${qTxt} trimmed MP4 clip` : `Saved ${qTxt} MP4`);
+          return;
+        }
+
+        // Direct progressive fallback (full video only)
+        if (pUrl && !trimmed) {
+          setLabel("Saving…");
+          const dl = await sendBg({ type: "GRAMI_DOWNLOAD", url: pUrl, filename: fname }, 18000);
+          if (dl?.ok) {
+            setLabel("Saved ✓", "is-done");
+            toast("Saved YouTube MP4");
+            return;
+          }
+        }
+        throw new Error("no-stream");
+      } else {
+        // 320kbps MP3 (full or exact trimmed range!)
+        const fname = cleanFilename(finalTitle, `-320k${clipTag}`, "mp3");
+        const srcAudio = aUrl || pUrl;
+        if (!srcAudio) throw new Error("no-audio");
+
+        setLabel("Audio…");
+        let audioArrBuf = null;
+        let alreadyTrimmed = false;
+
+        // Use Range-based audio slice extraction when available (super fast for long videos!)
+        if (typeof window.GramiqoMux?.extractTrimmedAudio === "function") {
+          try {
+            audioArrBuf = await window.GramiqoMux.extractTrimmedAudio(srcAudio, {
+              startSec: sSec || 0,
+              endSec: eSec,
+              fetchFn: bgRangeFetch,
+              onProgress: (pct) => setLabel(`Audio ${pct}%`),
+            });
+            alreadyTrimmed = true;
+          } catch {}
+        }
+
+        if (!audioArrBuf) {
+          const raw = await sendBg({ type: "GRAMI_FETCH_BUFFER", url: srcAudio }, 60000);
+          if (!raw?.ok || !raw.base64) throw new Error("audio-fetch-failed");
+          audioArrBuf = base64ToUint8(raw.base64).buffer;
+        }
+
+        setLabel("320k…");
+        const AC = window.AudioContext || window.webkitAudioContext;
+        const ctx = new AC();
+        let decoded;
+        try {
+          decoded = await ctx.decodeAudioData(audioArrBuf.slice(0));
+        } finally {
+          try { await ctx.close(); } catch {}
+        }
+
+        const mp3Blob = await encodeMp3(
+          decoded,
+          320,
+          alreadyTrimmed ? 0 : (sSec || 0),
+          alreadyTrimmed ? null : eSec,
+          (pct) => setLabel(`320k ${pct}%`)
+        );
+        triggerBlobDownload(mp3Blob, fname);
+        setLabel("320k ✓", "is-done");
+        toast(trimmed ? "Saved trimmed 320kbps MP3" : "Saved 320kbps MP3");
+      }
+    } catch {
+      setLabel("Retry", "is-err");
+      toast("YouTube protected this stream — run ytdlp-server.py for guaranteed 4K/MP3");
+    } finally {
+      setTimeout(() => {
+        try {
+          btn.classList.remove("is-loading", "is-done", "is-err");
+          btn.innerHTML = origHtml;
+        } catch {}
+        busy = false;
+        const bar = document.getElementById("gq-yt-bar") || document.querySelector("#gq-yt-shorts-root .is-shorts-dock");
+        if (bar) updateBarReadout(bar);
+      }, 2400);
+    }
+  }
+
+  /* ---------------- Helpers ---------------- */
+
+  function fmtTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return "0:00";
+    const s = Math.floor(sec);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    if (h > 0) return `${h}:${m < 10 ? "0" : ""}${m}:${rem < 10 ? "0" : ""}${rem}`;
+    return `${m}:${rem < 10 ? "0" : ""}${rem}`;
+  }
+
+  function fmtTimeFile(sec) {
+    return fmtTime(sec).replace(/:/g, "m") + "s";
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    try {
+      let el = document.getElementById("gq-yt-toast");
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "gq-yt-toast";
+        document.documentElement.appendChild(el);
+      }
+      el.textContent = String(msg);
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
+    } catch {}
+  }
+})();

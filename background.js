@@ -9,13 +9,87 @@
 
 const MEDIA_TTL_MS = 180 * 1000;
 const mediaByTab = new Map(); // tabId -> [{ url, at, rank, res, bytes, kind, tag }]
+const ytMediaByTab = new Map(); // tabId -> [{ url, at, itag, res, kind, mime, bytes }]
+
+// YouTube itag quality & codec map
+const YT_ITAGS = {
+  313: { kind: "video", res: 2160, rank: 400, mime: "video/webm" },
+  401: { kind: "video", res: 2160, rank: 390, mime: "video/mp4" },
+  271: { kind: "video", res: 1440, rank: 360, mime: "video/webm" },
+  400: { kind: "video", res: 1440, rank: 350, mime: "video/mp4" },
+  299: { kind: "video", res: 1080, rank: 340, mime: "video/mp4" },
+  137: { kind: "video", res: 1080, rank: 335, mime: "video/mp4" },
+  303: { kind: "video", res: 1080, rank: 320, mime: "video/webm" },
+  248: { kind: "video", res: 1080, rank: 315, mime: "video/webm" },
+  399: { kind: "video", res: 1080, rank: 310, mime: "video/mp4" },
+  298: { kind: "video", res: 720, rank: 260, mime: "video/mp4" },
+  136: { kind: "video", res: 720, rank: 255, mime: "video/mp4" },
+  302: { kind: "video", res: 720, rank: 240, mime: "video/webm" },
+  247: { kind: "video", res: 720, rank: 235, mime: "video/webm" },
+  398: { kind: "video", res: 720, rank: 230, mime: "video/mp4" },
+  135: { kind: "video", res: 480, rank: 180, mime: "video/mp4" },
+  244: { kind: "video", res: 480, rank: 170, mime: "video/webm" },
+  397: { kind: "video", res: 480, rank: 165, mime: "video/mp4" },
+  134: { kind: "video", res: 360, rank: 130, mime: "video/mp4" },
+  22: { kind: "progressive", res: 720, rank: 500, mime: "video/mp4" },
+  18: { kind: "progressive", res: 360, rank: 450, mime: "video/mp4" },
+  141: { kind: "audio", res: 0, rank: 220, mime: "audio/mp4" },
+  140: { kind: "audio", res: 0, rank: 210, mime: "audio/mp4" },
+  251: { kind: "audio", res: 0, rank: 195, mime: "audio/webm" },
+  250: { kind: "audio", res: 0, rank: 175, mime: "audio/webm" },
+  249: { kind: "audio", res: 0, rank: 160, mime: "audio/webm" },
+  139: { kind: "audio", res: 0, rank: 150, mime: "audio/mp4" },
+};
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return false;
 
   if (msg.type === "GRAMI_PING") {
-    sendResponse({ ok: true, ver: "2.0.6" });
+    sendResponse({ ok: true, ver: "3.0.0" });
     return false;
+  }
+
+  if (msg.type === "GRAMI_GET_YT_MEDIA") {
+    try {
+      const tabId = sender?.tab?.id;
+      const now = Date.now();
+      const arr = (ytMediaByTab.get(tabId) || []).filter((it) => now - it.at < MEDIA_TTL_MS);
+      ytMediaByTab.set(tabId, arr);
+
+      let bestVideo = null;
+      let bestAudio = null;
+      let bestProg = null;
+      const betterYt = (cur, next) => {
+        if (!cur) return true;
+        if (next.res !== cur.res) return next.res > cur.res;
+        if (next.rank !== cur.rank) return next.rank > cur.rank;
+        return next.at >= cur.at;
+      };
+      for (const it of arr) {
+        if (it.kind === "video" && betterYt(bestVideo, it)) bestVideo = it;
+        else if (it.kind === "audio" && betterYt(bestAudio, it)) bestAudio = it;
+        else if (it.kind === "progressive" && betterYt(bestProg, it)) bestProg = it;
+      }
+      sendResponse({
+        ok: true,
+        videoUrl: bestVideo?.url || "",
+        videoRes: bestVideo?.res || 0,
+        audioUrl: bestAudio?.url || "",
+        progressiveUrl: bestProg?.url || "",
+        progressiveRes: bestProg?.res || 0,
+      });
+    } catch {
+      sendResponse({ ok: false });
+    }
+    return false;
+  }
+
+  if (msg.type === "GRAMI_FETCH_RANGE") {
+    fetchRangeAsBase64(msg.url, msg.rangeHeader, msg.method).then(
+      (res) => sendResponse(res),
+      (err) => sendResponse({ ok: false, error: String(err?.message || err) })
+    );
+    return true;
   }
 
   if (msg.type === "GRAMI_GET_MEDIA") {
@@ -203,6 +277,50 @@ async function fetchBufferAsBase64(rawUrl) {
   }
 }
 
+async function fetchRangeAsBase64(rawUrl, rangeHeader = "", method = "GET") {
+  const url = String(rawUrl || "");
+  if (!/^https?:\/\//i.test(url)) return { ok: false, status: 0, error: "bad-url" };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 45000);
+  try {
+    const headers = {};
+    if (rangeHeader) headers["Range"] = String(rangeHeader);
+    const res = await fetch(url, {
+      method: method === "HEAD" ? "HEAD" : "GET",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      headers,
+      signal: ctrl.signal,
+    });
+    const contentRange = res.headers.get("content-range") || "";
+    const contentLength = res.headers.get("content-length") || "";
+    const contentType = res.headers.get("content-type") || "";
+    const acceptRanges = res.headers.get("accept-ranges") || "";
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: "HTTP " + res.status };
+    }
+    if (method === "HEAD") {
+      return { ok: true, status: res.status, base64: "", contentRange, contentLength, contentType, acceptRanges };
+    }
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > 80 * 1024 * 1024) return { ok: false, status: 413, error: "chunk-too-large" };
+    return {
+      ok: true,
+      status: res.status,
+      base64: arrayBufferToBase64(buf),
+      contentRange,
+      contentLength,
+      contentType,
+      acceptRanges,
+      size: buf.byteLength,
+    };
+  } catch (e) {
+    return { ok: false, status: 0, error: String(e?.message || e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   const chunk = 0x8000;
@@ -326,9 +444,56 @@ function storeCaptured(tabId, rawUrl, contentType, totalBytes = 0) {
   while (arr.length > 36) arr.shift();
 }
 
+function storeYtCaptured(tabId, rawUrl, contentType, totalBytes = 0) {
+  if (tabId == null || tabId < 0) return;
+  try {
+    const u = new URL(String(rawUrl || ""));
+    if (!u.hostname.endsWith("googlevideo.com") || !u.pathname.includes("videoplayback")) return;
+    const itag = Number(u.searchParams.get("itag") || 0);
+    const meta = YT_ITAGS[itag];
+    if (!meta) return;
+    // Skip SABR/UMP-only streaming URLs when non-UMP exists, still clean range params
+    const isUmp = u.searchParams.get("ump") === "1";
+    u.searchParams.delete("range");
+    u.searchParams.delete("rn");
+    u.searchParams.delete("rbuf");
+    u.searchParams.delete("ump");
+    u.searchParams.delete("srfvp");
+    const fullUrl = u.toString();
+    const rank = meta.rank - (isUmp ? 80 : 0);
+
+    let arr = ytMediaByTab.get(tabId);
+    if (!arr) {
+      arr = [];
+      ytMediaByTab.set(tabId, arr);
+    }
+    const idx = arr.findIndex((x) => x.itag === itag && x.url === fullUrl);
+    if (idx >= 0) {
+      arr[idx].at = Date.now();
+      if (totalBytes > arr[idx].bytes) arr[idx].bytes = totalBytes;
+      return;
+    }
+    arr.push({
+      url: fullUrl,
+      at: Date.now(),
+      itag,
+      res: meta.res,
+      kind: meta.kind,
+      rank,
+      mime: contentType || meta.mime,
+      bytes: totalBytes || 0,
+    });
+    while (arr.length > 32) arr.shift();
+  } catch {}
+}
+
 function onResponseStarted(details) {
   try {
     const u = String(details?.url || "");
+    if (u.includes("googlevideo.com/videoplayback")) {
+      storeYtCaptured(details?.tabId, u, "", 0);
+      return;
+    }
     if (details?.type !== "media" && !looksLikeMedia(u)) return;
     if (/\.(jpg|jpeg|png|webp|gif|avif|svg)(\?|#|$)/i.test(u)) return;
     storeCaptured(details?.tabId, u, "", 0);
@@ -354,6 +519,10 @@ function onHeadersReceived(details) {
         totalBytes = Number(val) || 0;
       }
     }
+    if (u.includes("googlevideo.com/videoplayback")) {
+      storeYtCaptured(details?.tabId, u, ct, totalBytes);
+      return;
+    }
     if (!ct || ct.includes("mpegurl") || ct.includes("m3u8") || ct.includes("mpd")) return;
     if (!(ct.startsWith("video/") || ct.startsWith("audio/"))) return;
     storeCaptured(details?.tabId, u, ct, totalBytes);
@@ -362,15 +531,26 @@ function onHeadersReceived(details) {
 
 try {
   const filter = {
-    urls: ["*://*.fbcdn.net/*", "*://*.cdninstagram.com/*", "*://*.instagram.com/*"],
+    urls: [
+      "*://*.fbcdn.net/*",
+      "*://*.cdninstagram.com/*",
+      "*://*.instagram.com/*",
+      "*://*.googlevideo.com/*",
+    ],
   };
   chrome.webRequest?.onResponseStarted?.addListener(onResponseStarted, filter);
   chrome.webRequest?.onHeadersReceived?.addListener(onHeadersReceived, filter, ["responseHeaders"]);
 } catch {}
 
 try {
-  chrome.tabs?.onRemoved?.addListener((tabId) => mediaByTab.delete(tabId));
+  chrome.tabs?.onRemoved?.addListener((tabId) => {
+    mediaByTab.delete(tabId);
+    ytMediaByTab.delete(tabId);
+  });
   chrome.tabs?.onUpdated?.addListener((tabId, info) => {
-    if (info.status === "loading" || info.url) mediaByTab.delete(tabId);
+    if (info.status === "loading" || info.url) {
+      mediaByTab.delete(tabId);
+      ytMediaByTab.delete(tabId);
+    }
   });
 } catch {}

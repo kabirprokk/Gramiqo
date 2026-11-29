@@ -1,7 +1,6 @@
-/* Gramiqo v2.1.0 — search.css
-   Open, unboxed 5-column × multi-row desktop video search grid.
-   Zero cramped card border, zero trapped inner scrollbar — flows naturally
-   across Instagram's full Search canvas (and adapts cleanly to 3 cols in the left drawer). */
+/* Gramiqo v2.4.0 — search.css
+   Open, unboxed 5-column × multi-row desktop video search grid with clean left-sidebar
+   clearance (never overlaps Instagram's left nav icons!). */
 
 #gq-search-wrap {
   display: none !important;
@@ -9,7 +8,6 @@
   background: transparent !important;
   border: none !important;
   border-radius: 0 !important;
-  padding: 0 !important;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif !important;
   color: #f5f5f5 !important;
 }
@@ -22,21 +20,14 @@
   display: block !important;
 }
 
-/* Full Search Page: open wide 5-column canvas */
+/* Full Search Page & Keyword Page: open 5-column canvas cleanly offset past IG's left sidebar */
 #gq-search-wrap.is-full {
-  width: min(1240px, calc(100% - 48px)) !important;
-  max-width: 1240px !important;
-  margin: 20px auto 48px !important;
+  width: 100% !important;
+  max-width: 1360px !important;
+  margin: 18px auto 44px !important;
+  padding: 0 28px 0 var(--gq-nav-left, 104px) !important;
   flex-shrink: 0 !important;
-  align-self: center !important;
-}
-
-#gq-search-wrap.is-breakout {
-  width: var(--gq-breakout-w, min(1180px, calc(100vw - 132px))) !important;
-  max-width: none !important;
-  position: relative !important;
-  left: 50% !important;
-  transform: translateX(-50%) !important;
+  align-self: stretch !important;
 }
 
 /* Narrow Left Search Drawer: clean open 3-column fit */
@@ -46,7 +37,7 @@
   padding: 0 12px !important;
 }
 
-/* Quiet top filter bar (tabs + live status + Explore link) */
+/* Top bar on native search */
 .gq-search-bar {
   display: flex !important;
   align-items: center !important;
@@ -57,18 +48,80 @@
   border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
 }
 
-#gq-search-wrap.is-light .gq-search-bar {
+#gq-search-wrap.is-light .gq-search-bar,
+#gq-search-wrap.is-light .gq-kw-top {
   border-bottom-color: rgba(0, 0, 0, 0.08) !important;
 }
 
-.gq-tabs {
+.gq-bar-left {
   display: flex !important;
   align-items: center !important;
-  gap: 6px !important;
-  overflow-x: auto !important;
-  scrollbar-width: none !important;
+  gap: 12px !important;
 }
-.gq-tabs::-webkit-scrollbar { display: none !important; }
+
+/* Top live search header on /explore/search/keyword/ */
+.gq-kw-top {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 12px !important;
+  margin-bottom: 16px !important;
+  padding-bottom: 14px !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+.gq-kw-form {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex: 1 1 280px !important;
+  max-width: 460px !important;
+  height: 38px !important;
+  padding: 0 12px !important;
+  border-radius: 10px !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+}
+
+#gq-search-wrap.is-light .gq-kw-form {
+  border-color: rgba(0, 0, 0, 0.14) !important;
+  background: rgba(0, 0, 0, 0.04) !important;
+}
+
+.gq-kw-ico {
+  opacity: 0.6 !important;
+  display: inline-flex !important;
+}
+
+.gq-kw-input {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  border: none !important;
+  outline: none !important;
+  background: transparent !important;
+  color: inherit !important;
+  font-size: 13.5px !important;
+  font-weight: 500 !important;
+}
+
+.gq-kw-clear {
+  border: none !important;
+  background: transparent !important;
+  color: inherit !important;
+  opacity: 0.55 !important;
+  font-size: 17px !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  padding: 0 2px !important;
+}
+.gq-kw-clear:hover { opacity: 1 !important; }
+
+.gq-kw-controls {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+}
 
 .gq-tab {
   flex: 0 0 auto !important;
@@ -94,22 +147,11 @@
   background: rgba(255, 255, 255, 0.08) !important;
 }
 
-#gq-search-wrap.is-light .gq-tab:hover {
-  background: rgba(0, 0, 0, 0.06) !important;
-}
-
 .gq-tab.is-active {
   opacity: 1 !important;
   background: #c83e18 !important;
   border-color: #c83e18 !important;
   color: #ffffff !important;
-}
-
-.gq-bar-right {
-  display: flex !important;
-  align-items: center !important;
-  gap: 14px !important;
-  flex: 0 0 auto !important;
 }
 
 .gq-live-status {
@@ -118,7 +160,7 @@
   gap: 6px !important;
   font-size: 12px !important;
   font-weight: 500 !important;
-  opacity: 0.62 !important;
+  opacity: 0.65 !important;
   white-space: nowrap !important;
 }
 
@@ -147,48 +189,45 @@
 }
 .gq-open-ig:hover { text-decoration: underline !important; }
 
-#gq-search-wrap.is-drawer .gq-open-ig {
-  display: none !important;
-}
+#gq-search-wrap.is-drawer .gq-open-ig { display: none !important; }
 
-/* Open results area — ZERO max-height trap, ZERO inner scrollbar! */
+/* Open results area — ZERO max-height trap, ZERO inner scrollbar */
 .gq-results {
   overflow: visible !important;
   max-height: none !important;
 }
 
-/* 5-Column Open Video Grid on Desktop (rows & columns) */
+/* 5-Column Open Video Grid on Desktop */
 .gq-vgrid {
   display: grid !important;
   grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
   gap: 10px !important;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1200px) {
   #gq-search-wrap.is-full .gq-vgrid {
     grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 880px) {
   #gq-search-wrap.is-full .gq-vgrid {
     grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
   }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 580px) {
   #gq-search-wrap.is-full .gq-vgrid {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 }
 
-/* Narrow left drawer stays cleanly 3-column */
 #gq-search-wrap.is-drawer .gq-vgrid {
   grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
   gap: 6px !important;
 }
 
-/* Video Tile */
+/* Video Card */
 .gq-vcard {
   position: relative !important;
   display: block !important;
@@ -212,7 +251,6 @@
   transform: scale(1.035) !important;
 }
 
-/* Live Muted Hover Video Preview */
 .gq-vcard video.gq-vcard-preview {
   position: absolute !important;
   inset: 0 !important;
@@ -253,7 +291,6 @@
   pointer-events: none !important;
 }
 
-/* Hover 1-click 1080p MP4 / 320k MP3 buttons */
 .gq-vcard-dl {
   position: absolute !important;
   top: 7px !important;
@@ -318,7 +355,7 @@
 }
 
 .gq-vcard-author {
-  color: rgba(255, 255, 255, 0.8) !important;
+  color: rgba(255, 255, 255, 0.82) !important;
   font-size: 11px !important;
   font-weight: 500 !important;
   white-space: nowrap !important;
@@ -329,11 +366,9 @@
   transition: opacity 150ms ease !important;
 }
 
-.gq-vcard:hover .gq-vcard-author {
-  opacity: 1 !important;
-}
+.gq-vcard:hover .gq-vcard-author { opacity: 1 !important; }
 
-/* Shimmer skeletons */
+/* Shimmer skeletons (only during real active GraphQL replay ~250ms) */
 .gq-vsk {
   aspect-ratio: 9 / 14 !important;
   border-radius: 10px !important;
@@ -347,12 +382,68 @@
   100% { background-position: -200% 0; }
 }
 
-/* Footer row: Load more videos + Explore on IG */
+/* Activation / Fallback bar */
+.gq-activate-bar {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 14px !important;
+  padding: 16px 20px !important;
+  border-radius: 12px !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  background: rgba(255, 255, 255, 0.03) !important;
+}
+
+#gq-search-wrap.is-light .gq-activate-bar {
+  border-color: rgba(0, 0, 0, 0.1) !important;
+  background: rgba(0, 0, 0, 0.025) !important;
+}
+
+.gq-fallback-copy {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 3px !important;
+}
+
+.gq-fallback-t1 {
+  font-size: 14px !important;
+  font-weight: 600 !important;
+}
+
+.gq-fallback-t2 {
+  font-size: 12px !important;
+  opacity: 0.65 !important;
+}
+
+.gq-fallback-actions {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+}
+
+.gq-cta-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 8px 16px !important;
+  border-radius: 8px !important;
+  background: #c83e18 !important;
+  color: #ffffff !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  text-decoration: none !important;
+  cursor: pointer !important;
+  white-space: nowrap !important;
+  transition: background 140ms ease !important;
+}
+.gq-cta-btn:hover { background: #e0522b !important; }
+
 .gq-grid-foot {
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
-  gap: 14px !important;
+  gap: 16px !important;
   margin-top: 18px !important;
 }
 
@@ -367,16 +458,9 @@
   padding: 7px 16px !important;
   font-size: 12.5px !important;
   font-weight: 600 !important;
-  text-decoration: none !important;
   cursor: pointer !important;
   transition: background 140ms ease, border-color 140ms ease !important;
 }
-
-#gq-search-wrap.is-light .gq-more-btn {
-  border-color: rgba(0, 0, 0, 0.14) !important;
-  background: rgba(0, 0, 0, 0.04) !important;
-}
-
 .gq-more-btn:hover {
   background: rgba(200, 62, 24, 0.16) !important;
   border-color: #c83e18 !important;
@@ -392,118 +476,6 @@
   text-decoration: none !important;
 }
 .gq-ig-link:hover { text-decoration: underline !important; }
-
-/* Clean Fallback Banner (when IG rate-limits or query has 0 public clips) */
-.gq-fallback-bar {
-  display: flex !important;
-  flex-wrap: wrap !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 14px !important;
-  padding: 16px 18px !important;
-  border-radius: 12px !important;
-  border: 1px solid rgba(255, 255, 255, 0.1) !important;
-  background: rgba(255, 255, 255, 0.03) !important;
-}
-
-#gq-search-wrap.is-light .gq-fallback-bar {
-  border-color: rgba(0, 0, 0, 0.1) !important;
-  background: rgba(0, 0, 0, 0.025) !important;
-}
-
-.gq-fallback-copy {
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 3px !important;
-}
-
-.gq-fallback-t1 {
-  font-size: 13.5px !important;
-  font-weight: 600 !important;
-}
-
-.gq-fallback-t2 {
-  font-size: 12px !important;
-  opacity: 0.65 !important;
-}
-
-.gq-fallback-actions {
-  display: flex !important;
-  flex-wrap: wrap !important;
-  gap: 8px !important;
-}
-
-/* Accounts / Tags multi-column open list */
-.gq-list-grid {
-  display: grid !important;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-  gap: 8px !important;
-}
-
-#gq-search-wrap.is-drawer .gq-list-grid {
-  grid-template-columns: 1fr !important;
-}
-
-@media (max-width: 860px) {
-  #gq-search-wrap.is-full .gq-list-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-  }
-}
-
-.gq-row {
-  display: flex !important;
-  align-items: center !important;
-  gap: 10px !important;
-  padding: 8px 10px !important;
-  border-radius: 10px !important;
-  text-decoration: none !important;
-  color: inherit !important;
-  transition: background 140ms ease !important;
-}
-.gq-row:hover { background: rgba(128, 128, 128, 0.14) !important; }
-
-.gq-av {
-  width: 36px !important;
-  height: 36px !important;
-  border-radius: 50% !important;
-  background: rgba(128, 128, 128, 0.18) !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  font-size: 13.5px !important;
-  font-weight: 700 !important;
-  flex: 0 0 auto !important;
-}
-
-.gq-row-txt {
-  min-width: 0 !important;
-  flex: 1 1 auto !important;
-}
-
-.gq-row-t1 {
-  display: flex !important;
-  align-items: center !important;
-  gap: 5px !important;
-  font-size: 13.5px !important;
-  font-weight: 600 !important;
-  white-space: nowrap !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-}
-
-.gq-row-t2 {
-  display: block !important;
-  font-size: 12px !important;
-  opacity: 0.62 !important;
-  white-space: nowrap !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-}
-
-.gq-ver {
-  display: inline-flex !important;
-  color: #e0522b !important;
-}
 
 .gq-empty {
   padding: 20px 10px !important;

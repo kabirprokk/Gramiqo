@@ -19,6 +19,309 @@
     "x-instagram-ajax": "",
     "x-fb-lsd": "",
   };
+  const liveGqlParams = {};
+  const KW_TPL_KEY = "gq_ig_kw_tpl_v1";
+
+  function loadKwTemplate() {
+    try {
+      const raw = localStorage.getItem(KW_TPL_KEY);
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      if (!obj || !obj.url || (!obj.docId && !obj.queryUrlTemplate)) return null;
+      return obj;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveKwTemplate(tpl) {
+    try {
+      localStorage.setItem(KW_TPL_KEY, JSON.stringify({ ...tpl, savedAt: Date.now() }));
+      window.postMessage({ source: "gramiqo-main", type: "KW_TPL_READY", hasTemplate: true }, "*");
+    } catch {}
+  }
+
+  function captureGqlFormParams(bodyStr) {
+    if (!bodyStr || typeof bodyStr !== "string" || !bodyStr.includes("=")) return;
+    try {
+      const sp = new URLSearchParams(bodyStr);
+      for (const k of [
+        "fb_dtsg", "lsd", "jazoest", "av", "__user", "__a", "__req",
+        "__hs", "dpr", "__ccg", "__rev", "__hsi", "__spin_r", "__spin_b", "__spin_t",
+      ]) {
+        const v = sp.get(k);
+        if (v) liveGqlParams[k] = v;
+      }
+    } catch {}
+  }
+
+  function readTokenFromRequire(modName, field = "token") {
+    try {
+      if (typeof window.require === "function") {
+        const mod = window.require(modName);
+        if (mod && mod[field]) return String(mod[field]);
+      }
+    } catch {}
+    return "";
+  }
+
+  function replaceQueryDeep(node, needleLow, replacedFlag) {
+    if (typeof node === "string") {
+      if (node.trim().toLowerCase() === needleLow) {
+        replacedFlag.hit = true;
+        return "__GQ_QUERY__";
+      }
+      return node;
+    }
+    if (Array.isArray(node)) {
+      return node.map((x) => replaceQueryDeep(x, needleLow, replacedFlag));
+    }
+    if (node && typeof node === "object") {
+      const out = {};
+      for (const k of Object.keys(node)) {
+        if (k === "next_max_id" || k === "after" || k === "max_id" || k === "end_cursor") {
+          out[k] = null;
+          continue;
+        }
+        if (k === "rank_token" && typeof node[k] === "string") {
+          out[k] = "__GQ_RANK__";
+          continue;
+        }
+        out[k] = replaceQueryDeep(node[k], needleLow, replacedFlag);
+      }
+      return out;
+    }
+    return node;
+  }
+
+  function applyQueryTemplate(node, query, rankToken, cursor = null) {
+    if (typeof node === "string") {
+      if (node === "__GQ_QUERY__") return query;
+      if (node === "__GQ_RANK__") return rankToken;
+      return node;
+    }
+    if (Array.isArray(node)) {
+      return node.map((x) => applyQueryTemplate(x, query, rankToken, cursor));
+    }
+    if (node && typeof node === "object") {
+      const out = {};
+      for (const k of Object.keys(node)) {
+        if (cursor && (k === "next_max_id" || k === "after" || k === "max_id")) {
+          out[k] = cursor;
+          continue;
+        }
+        out[k] = applyQueryTemplate(node[k], query, rankToken, cursor);
+      }
+      return out;
+    }
+    return node;
+  }
+
+  function maybeLearnKeywordRequest(reqMeta, responseText) {
+    if (!reqMeta || !responseText) return;
+    const isKwPage = location.pathname.includes("/explore/search/keyword");
+    const pageQ = isKwPage ? (new URLSearchParams(location.search).get("q") || "").trim() : "";
+
+    // Must look like a keyword/SERP response with actual media items
+    const hasMedia =
+      responseText.includes("non_profiled_serp") ||
+      responseText.includes("media_grid") ||
+      responseText.includes("serp_top") ||
+      (isKwPage && (responseText.includes("video_versions") || responseText.includes('"media_type":2') || responseText.includes("image_versions2")));
+    if (!hasMedia) return;
+
+    try {
+      // Case A: GraphQL POST with doc_id + variables
+      if (reqMeta.bodyStr && reqMeta.bodyStr.includes("doc_id=") && reqMeta.bodyStr.includes("variables=")) {
+        const sp = new URLSearchParams(reqMeta.bodyStr);
+        const docId = sp.get("doc_id") || "";
+        const friendly = sp.get("fb_api_req_friendly_name") || "";
+        const varsStr = sp.get("variables") || "";
+        if (!docId || !varsStr) return;
+        const varsObj = JSON.parse(varsStr);
+
+        // Determine the query string inside variables (either ?q= on page or vars.query / vars.data.query)
+        let detectedQ = pageQ;
+        if (!detectedQ) {
+          detectedQ = String(varsObj?.data?.query || varsObj?.query || varsObj?.keyword || "").trim();
+        }
+        if (!detectedQ) return;
+
+        const flag = { hit: false };
+        const varsTemplate = replaceQueryDeep(varsObj, detectedQ.toLowerCase(), flag);
+        if (!flag.hit) return;
+
+        const absUrl = reqMeta.url.startsWith("http") ? reqMeta.url : location.origin + reqMeta.url;
+        saveKwTemplate({
+          kind: "graphql",
+          url: absUrl,
+          method: "POST",
+          docId,
+          friendly,
+          varsTemplate,
+        });
+        return;
+      }
+
+      // Case B: Direct GET SERP URL with ?query=...
+      if (reqMeta.method === "GET" && /[?&]query=/i.test(reqMeta.url)) {
+        const absUrl = new URL(reqMeta.url, location.origin);
+        const qVal = (absUrl.searchParams.get("query") || "").trim();
+        if (!qVal) return;
+        absUrl.searchParams.set("query", "__GQ_QUERY__");
+        absUrl.searchParams.delete("next_max_id");
+        absUrl.searchParams.delete("max_id");
+        if (absUrl.searchParams.has("rank_token")) absUrl.searchParams.set("rank_token", "__GQ_RANK__");
+        saveKwTemplate({
+          kind: "rest",
+          url: absUrl.origin + absUrl.pathname,
+          method: "GET",
+          queryUrlTemplate: absUrl.toString(),
+        });
+      }
+    } catch {}
+  }
+
+  function extractMediaVideosAndCursor(root) {
+    const videos = [];
+    const seen = new Set();
+    let nextCursor = "";
+    if (!root || typeof root !== "object") return { videos, nextCursor };
+
+    const stack = [root];
+    const visited = new WeakSet();
+    let steps = 0;
+
+    while (stack.length && steps < 7000) {
+      steps++;
+      const cur = stack.pop();
+      if (!cur || typeof cur !== "object" || visited.has(cur)) continue;
+      visited.add(cur);
+
+      if (Array.isArray(cur)) {
+        for (let i = cur.length - 1; i >= 0; i--) {
+          if (cur[i] && typeof cur[i] === "object") stack.push(cur[i]);
+        }
+        continue;
+      }
+
+      if (!nextCursor && typeof cur.next_max_id === "string" && cur.next_max_id) {
+        nextCursor = cur.next_max_id;
+      }
+      if (!nextCursor && typeof cur.end_cursor === "string" && cur.end_cursor && cur.has_next_page) {
+        nextCursor = cur.end_cursor;
+      }
+
+      const code = cur.code || cur.shortcode;
+      if (typeof code === "string" && code.length >= 5 && !seen.has(code)) {
+        const carouselVideo = Array.isArray(cur.carousel_media)
+          ? cur.carousel_media.find((cm) => cm && (cm.media_type === 2 || cm.video_versions?.length || cm.is_video))
+          : null;
+        const vNode = carouselVideo || cur;
+        const isVideo =
+          Boolean(carouselVideo) ||
+          cur.media_type === 2 ||
+          Boolean(cur.video_versions?.length) ||
+          Boolean(cur.is_video) ||
+          Boolean(cur.video_url) ||
+          Boolean(cur.video_dash_manifest) ||
+          /clip|reel|igtv/i.test(String(cur.product_type || ""));
+
+        if (isVideo) {
+          let thumb = "";
+          const cands = vNode.image_versions2?.candidates || cur.image_versions2?.candidates;
+          if (Array.isArray(cands)) {
+            for (const c of cands) {
+              const t = cleanThumbUrl(c?.url);
+              if (t) { thumb = t; break; }
+            }
+          }
+          if (!thumb) {
+            thumb = cleanThumbUrl(
+              vNode.image_versions2?.additional_candidates?.first_frame?.url ||
+                vNode.display_url ||
+                cur.display_url ||
+                cur.thumbnail_src ||
+                cur.thumbnail_url ||
+                ""
+            );
+          }
+          if (thumb) {
+            seen.add(code);
+            const bestV = bestFromVideoVersions(vNode.video_versions);
+            const videoUrl = bestV.url || cleanUrl(vNode.video_url || "");
+            const dm =
+              typeof vNode.video_dash_manifest === "string"
+                ? vNode.video_dash_manifest
+                : typeof vNode.dash_info?.video_dash_manifest === "string"
+                ? vNode.dash_info.video_dash_manifest
+                : "";
+            const dash = dm ? parseDashManifest(dm) : { dashVideoUrl: "", dashVideoWidth: 0, dashVideoBw: 0, dashAudioUrl: "" };
+            const pk = String(cur.pk || cur.id || "").split("_")[0];
+            if (videoUrl || dash.dashVideoUrl) {
+              recordMedia({
+                code,
+                pk,
+                videoUrl,
+                width: bestV.width || (videoUrl ? 720 : 0),
+                dashVideoUrl: dash.dashVideoUrl,
+                dashVideoWidth: dash.dashVideoWidth,
+                dashVideoBw: dash.dashVideoBw,
+                dashAudioUrl: dash.dashAudioUrl,
+              });
+            }
+            videos.push({
+              code,
+              pk,
+              thumb,
+              videoUrl,
+              link: `/reel/${encodeURIComponent(code)}/`,
+              views: Number(cur.play_count || cur.view_count || cur.video_view_count || 0),
+              likes: Number(cur.like_count || cur.edge_liked_by?.count || 0),
+              duration: Number(vNode.video_duration || cur.video_duration || 0),
+              author: cur.user?.username || cur.owner?.username || "",
+            });
+          }
+        }
+      }
+
+      let keys;
+      try { keys = Object.keys(cur); } catch { continue; }
+      for (let i = 0; i < keys.length; i++) {
+        const v = cur[keys[i]];
+        if (v && typeof v === "object") stack.push(v);
+      }
+    }
+    return { videos, nextCursor };
+  }
+
+  function parseStreamingResponseVideos(text) {
+    const all = [];
+    const seen = new Set();
+    let nextCursor = "";
+    const trimmed = String(text || "").replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/, "");
+    const ingest = (obj) => {
+      const { videos, nextCursor: nc } = extractMediaVideosAndCursor(obj);
+      if (nc && !nextCursor) nextCursor = nc;
+      for (const v of videos) {
+        if (!seen.has(v.code)) {
+          seen.add(v.code);
+          all.push(v);
+        }
+      }
+    };
+    try {
+      ingest(JSON.parse(trimmed));
+    } catch {
+      for (const line of trimmed.split("\n")) {
+        const l = line.trim();
+        if (l.startsWith("{")) {
+          try { ingest(JSON.parse(l)); } catch {}
+        }
+      }
+    }
+    return { videos: all, nextCursor };
+  }
 
   function captureHeader(name, value) {
     try {
@@ -461,13 +764,18 @@
   try {
     if (nativeFetch) {
       window.fetch = function (...args) {
+        let reqMeta = null;
         try {
           const url = typeof args[0] === "string" ? args[0] : args[0]?.url || "";
+          const method = String(args[1]?.method || args[0]?.method || "GET").toUpperCase();
+          const bodyStr = typeof args[1]?.body === "string" ? args[1].body : "";
           if (/\/api\/graphql|\/graphql\/query|\/api\/v1\//i.test(url)) {
             captureHeadersFromInit(args[1]?.headers);
             if (args[0] && typeof args[0] === "object" && args[0].headers) {
               captureHeadersFromInit(args[0].headers);
             }
+            if (bodyStr) captureGqlFormParams(bodyStr);
+            reqMeta = { url, method, bodyStr };
           }
         } catch {}
         const p = nativeFetch(...args);
@@ -485,7 +793,19 @@
                 if (!/json|javascript|text/i.test(ct)) return;
                 res.clone().text().then((txt) => {
                   harvestText(txt);
-                  if (isSearch) harvestSearchText(txt);
+                  if (isSearch) {
+                    harvestSearchText(txt);
+                    if (reqMeta) maybeLearnKeywordRequest(reqMeta, txt);
+                    if (location.pathname.includes("/explore/search/keyword")) {
+                      const { videos, nextCursor } = parseStreamingResponseVideos(txt);
+                      if (videos.length) {
+                        window.postMessage(
+                          { source: "gramiqo-main", type: "KW_PAGE_VIDEOS", videos, nextCursor, query: new URLSearchParams(location.search).get("q") || "" },
+                          "*"
+                        );
+                      }
+                    }
+                  }
                 }).catch(() => {});
               } catch {}
             }).catch(() => {});
@@ -501,7 +821,10 @@
     const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
     const origSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-      try { this.__gqUrl = String(url || ""); } catch {}
+      try {
+        this.__gqUrl = String(url || "");
+        this.__gqMethod = String(method || "GET").toUpperCase();
+      } catch {}
       return origOpen.call(this, method, url, ...rest);
     };
     XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
@@ -511,6 +834,11 @@
     XMLHttpRequest.prototype.send = function (...args) {
       try {
         const u = this.__gqUrl || "";
+        const bodyStr = typeof args[0] === "string" ? args[0] : "";
+        if (bodyStr && /\/api\/graphql|\/graphql\/query/i.test(u)) {
+          captureGqlFormParams(bodyStr);
+        }
+        const reqMeta = { url: u, method: this.__gqMethod || "GET", bodyStr };
         const isApi = /\/api\/graphql|\/graphql\/query|\/api\/v1\//i.test(u);
         const isSearch = /search|topsearch|serp|blended|\/api\/graphql|graphql\/query/i.test(u);
         if (isApi || isSearch) {
@@ -520,7 +848,19 @@
               if (claim) captureHeader("x-ig-www-claim", claim);
               if (this.status >= 200 && this.status < 300 && typeof this.responseText === "string") {
                 harvestText(this.responseText);
-                if (isSearch) harvestSearchText(this.responseText);
+                if (isSearch) {
+                  harvestSearchText(this.responseText);
+                  maybeLearnKeywordRequest(reqMeta, this.responseText);
+                  if (location.pathname.includes("/explore/search/keyword")) {
+                    const { videos, nextCursor } = parseStreamingResponseVideos(this.responseText);
+                    if (videos.length) {
+                      window.postMessage(
+                        { source: "gramiqo-main", type: "KW_PAGE_VIDEOS", videos, nextCursor, query: new URLSearchParams(location.search).get("q") || "" },
+                        "*"
+                      );
+                    }
+                  }
+                }
               }
             } catch {}
           });
@@ -665,9 +1005,114 @@
 
     if (msg.type === "GET_IG_HEADERS") {
       window.postMessage(
-        { source: "gramiqo-main", type: "IG_HEADERS_RES", reqId: msg.reqId || "", headers: readLiveHeaders() },
+        {
+          source: "gramiqo-main",
+          type: "IG_HEADERS_RES",
+          reqId: msg.reqId || "",
+          headers: readLiveHeaders(),
+          hasKwTemplate: Boolean(loadKwTemplate()),
+        },
         "*"
       );
+      return;
+    }
+
+    // Replay Instagram's OWN captured Keyword Explore GraphQL query for ANY live search term!
+    if (msg.type === "REPLAY_KW_SEARCH" && msg.reqId && msg.query) {
+      const reqId = msg.reqId;
+      const query = String(msg.query).trim();
+      const cursor = msg.cursor ? String(msg.cursor) : null;
+      const tpl = loadKwTemplate();
+      if (!tpl || !nativeFetch) {
+        window.postMessage(
+          { source: "gramiqo-main", type: "REPLAY_KW_RES", reqId, ok: false, hasTemplate: false, videos: [], nextCursor: "" },
+          "*"
+        );
+        return;
+      }
+
+      (async () => {
+        const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+        try {
+          const hdrs = readLiveHeaders();
+          const csrf = (document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/) || [])[1] || "";
+          const lsd = hdrs["x-fb-lsd"] || liveGqlParams.lsd || readTokenFromRequire("LSD", "token");
+          const dtsg = liveGqlParams.fb_dtsg || readTokenFromRequire("DTSGInitialData", "token");
+          const rankToken = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+
+          let res;
+          if (tpl.kind === "rest" && tpl.queryUrlTemplate) {
+            const url = tpl.queryUrlTemplate
+              .replace(/__GQ_QUERY__/g, encodeURIComponent(query))
+              .replace(/__GQ_RANK__/g, encodeURIComponent(rankToken));
+            const reqH = {
+              "x-ig-app-id": hdrs["x-ig-app-id"] || "936619743392459",
+              "x-requested-with": "XMLHttpRequest",
+              "x-csrftoken": csrf,
+              Accept: "*/*",
+            };
+            if (hdrs["x-ig-www-claim"] && hdrs["x-ig-www-claim"] !== "0") {
+              reqH["x-ig-www-claim"] = hdrs["x-ig-www-claim"];
+            }
+            res = await nativeFetch(url, { method: "GET", credentials: "include", headers: reqH, signal: ctrl?.signal });
+          } else {
+            const vars = applyQueryTemplate(tpl.varsTemplate, query, rankToken, cursor);
+            const form = new URLSearchParams();
+            for (const [k, v] of Object.entries(liveGqlParams)) {
+              if (v) form.set(k, v);
+            }
+            if (dtsg) form.set("fb_dtsg", dtsg);
+            if (lsd) form.set("lsd", lsd);
+            if (tpl.friendly) form.set("fb_api_req_friendly_name", tpl.friendly);
+            form.set("fb_api_caller_class", "RelayModern");
+            form.set("doc_id", tpl.docId);
+            form.set("variables", JSON.stringify(vars));
+            form.set("server_timestamps", "true");
+
+            const reqH = {
+              "Content-Type": "application/x-www-form-urlencoded",
+              "x-csrftoken": csrf,
+              "x-ig-app-id": hdrs["x-ig-app-id"] || "936619743392459",
+              "x-asbd-id": hdrs["x-asbd-id"] || "129477",
+              Accept: "*/*",
+            };
+            if (lsd) reqH["x-fb-lsd"] = lsd;
+            if (tpl.friendly) reqH["x-fb-friendly-name"] = tpl.friendly;
+            if (hdrs["x-ig-www-claim"] && hdrs["x-ig-www-claim"] !== "0") {
+              reqH["x-ig-www-claim"] = hdrs["x-ig-www-claim"];
+            }
+            res = await nativeFetch(tpl.url, {
+              method: "POST",
+              credentials: "include",
+              headers: reqH,
+              body: form.toString(),
+              signal: ctrl?.signal,
+            });
+          }
+
+          if (!res || !res.ok) {
+            window.postMessage(
+              { source: "gramiqo-main", type: "REPLAY_KW_RES", reqId, ok: false, hasTemplate: true, status: res?.status || 0, videos: [], nextCursor: "" },
+              "*"
+            );
+            return;
+          }
+          const txt = await res.text();
+          const { videos, nextCursor } = parseStreamingResponseVideos(txt);
+          window.postMessage(
+            { source: "gramiqo-main", type: "REPLAY_KW_RES", reqId, ok: true, hasTemplate: true, status: res.status, videos, nextCursor },
+            "*"
+          );
+        } catch {
+          window.postMessage(
+            { source: "gramiqo-main", type: "REPLAY_KW_RES", reqId, ok: false, hasTemplate: true, status: 0, videos: [], nextCursor: "" },
+            "*"
+          );
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      })();
       return;
     }
 
