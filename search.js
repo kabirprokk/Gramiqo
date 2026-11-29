@@ -21,8 +21,8 @@
     window.GramiqoIcons ? window.GramiqoIcons.svg(name, size || 14) : "";
 
   const APP_ID = "936619743392459";
-  const FETCH_TIMEOUT = 4200;
-  const MAX_SEARCH_MS = 5500;
+  const FETCH_TIMEOUT = 3500;
+  const MAX_SEARCH_MS = 4500;
   const CACHE_TTL = 5 * 60 * 1000;
   const INITIAL_VISIBLE = 25; // 5 rows × 5 columns on desktop
 
@@ -161,11 +161,22 @@
 
   /* ---------------- Bridge to MAIN-world page-tap.js ---------------- */
 
+  const pendingMainFetches = new Map();
+
   function bindMainWorldBridge() {
     window.addEventListener("message", (ev) => {
       if (ev.source !== window) return;
       const msg = ev.data;
       if (!msg || msg.source !== "gramiqo-main") return;
+
+      if (msg.type === "MAIN_FETCH_RES" && msg.reqId) {
+        const entry = pendingMainFetches.get(msg.reqId);
+        if (entry) {
+          pendingMainFetches.delete(msg.reqId);
+          entry.resolve(msg);
+        }
+        return;
+      }
 
       if (msg.type === "SEARCH_TAP" && msg.data) {
         lastTapSearch = msg.data;
@@ -173,6 +184,44 @@
           activeSearchCtx.ingestTapData(msg.data);
         }
       }
+    });
+  }
+
+  function mainWorldFetch(url, signal, opts = {}) {
+    const timeoutMs = opts.timeout || FETCH_TIMEOUT;
+    return new Promise((resolve) => {
+      if (signal?.aborted) {
+        resolve({ ok: false, status: 0, text: "" });
+        return;
+      }
+      const reqId = "mf_" + Math.random().toString(36).slice(2) + "_" + Date.now();
+      let done = false;
+      const finish = (res) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        pendingMainFetches.delete(reqId);
+        signal?.removeEventListener?.("abort", onAbort);
+        resolve(res);
+      };
+      const onAbort = () => finish({ ok: false, status: 0, text: "" });
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      const timer = setTimeout(() => finish({ ok: false, status: 0, text: "" }), timeoutMs + 300);
+
+      pendingMainFetches.set(reqId, { resolve: finish });
+      window.postMessage(
+        {
+          source: "gramiqo-cs",
+          type: "MAIN_FETCH",
+          reqId,
+          url,
+          method: opts.method || "GET",
+          body: opts.body ? String(opts.body) : "",
+          asHtml: Boolean(opts.asHtml),
+          timeout: timeoutMs,
+        },
+        "*"
+      );
     });
   }
 
@@ -706,44 +755,51 @@
     return h;
   }
 
+  const lastDiag = { accounts: 0, taps: 0, statuses: {} };
+
   async function fetchJson(url, signal, opts = {}) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), opts.timeout || FETCH_TIMEOUT);
-    const onAbort = () => ctrl.abort();
-    signal?.addEventListener?.("abort", onAbort, { once: true });
-    try {
-      const res = await fetch(url, {
-        method: opts.method || "GET",
-        credentials: "include",
-        headers: apiHeaders(Boolean(opts.body)),
-        body: opts.body || undefined,
-        signal: ctrl.signal,
-      });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      return await res.json();
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener?.("abort", onAbort);
+    const tag = (url.match(/\/api\/v1\/([^?]+)/) || [])[1] || "api";
+    const r = await mainWorldFetch(url, signal, {
+      method: opts.method || "GET",
+      body: opts.body ? (opts.body instanceof URLSearchParams ? opts.body.toString() : String(opts.body)) : "",
+      asHtml: false,
+      timeout: opts.timeout || FETCH_TIMEOUT,
+    });
+    lastDiag.statuses[tag] = r?.status || 0;
+    if (r?.ok && r.text) {
+      return JSON.parse(r.text);
     }
+    // Lightweight GET-only fallback in isolated world if MAIN world bridge didn't respond
+    if ((!opts.method || opts.method === "GET") && r?.status === 0 && !signal?.aborted) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), opts.timeout || FETCH_TIMEOUT);
+      try {
+        const res = await fetch(url, {
+          credentials: "include",
+          headers: {
+            "x-ig-app-id": APP_ID,
+            "x-requested-with": "XMLHttpRequest",
+            "x-csrftoken": getCsrf(),
+          },
+          signal: ctrl.signal,
+        });
+        lastDiag.statuses[tag] = res.status;
+        if (res.ok) return await res.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw new Error("HTTP " + (r?.status || 0));
   }
 
   async function fetchHtml(url, signal, timeout = FETCH_TIMEOUT) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeout);
-    const onAbort = () => ctrl.abort();
-    signal?.addEventListener?.("abort", onAbort, { once: true });
-    try {
-      const res = await fetch(url, {
-        credentials: "include",
-        headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
-        signal: ctrl.signal,
-      });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      return await res.text();
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener?.("abort", onAbort);
-    }
+    const r = await mainWorldFetch(url, signal, {
+      method: "GET",
+      asHtml: true,
+      timeout,
+    });
+    if (r?.ok && r.text) return r.text;
+    throw new Error("HTTP " + (r?.status || 0));
   }
 
   function cleanThumb(u) {
@@ -793,7 +849,12 @@
 
       const code = cur.code || cur.shortcode;
       if (typeof code === "string" && code.length >= 5 && !seen.has(code)) {
+        const carouselVideo = Array.isArray(cur.carousel_media)
+          ? cur.carousel_media.find((cm) => cm && (cm.media_type === 2 || cm.video_versions?.length || cm.is_video))
+          : null;
+        const vNode = carouselVideo || cur;
         const isVideo =
+          Boolean(carouselVideo) ||
           cur.media_type === 2 ||
           Boolean(cur.video_versions?.length) ||
           Boolean(cur.is_video) ||
@@ -803,7 +864,7 @@
 
         if (isVideo) {
           let thumb = "";
-          const cands = cur.image_versions2?.candidates;
+          const cands = vNode.image_versions2?.candidates || cur.image_versions2?.candidates;
           if (Array.isArray(cands)) {
             for (const c of cands) {
               const t = cleanThumb(c?.url);
@@ -812,8 +873,9 @@
           }
           if (!thumb) {
             thumb = cleanThumb(
-              cur.image_versions2?.additional_candidates?.first_frame?.url ||
-                cur.image_versions2?.additional_candidates?.igtv_first_frame?.url ||
+              vNode.image_versions2?.additional_candidates?.first_frame?.url ||
+                vNode.image_versions2?.additional_candidates?.igtv_first_frame?.url ||
+                vNode.display_url ||
                 cur.display_url ||
                 cur.thumbnail_src ||
                 cur.thumbnail_url ||
@@ -824,8 +886,8 @@
             seen.add(code);
             let bestProg = "";
             let bestW = 0;
-            if (Array.isArray(cur.video_versions)) {
-              for (const vv of cur.video_versions) {
+            if (Array.isArray(vNode.video_versions)) {
+              for (const vv of vNode.video_versions) {
                 const u = cleanVideoUrl(vv?.url);
                 const w = Number(vv?.width) || 0;
                 if (u && (!bestProg || w >= bestW)) {
@@ -834,15 +896,15 @@
                 }
               }
             }
-            if (!bestProg && typeof cur.video_url === "string") {
-              bestProg = cleanVideoUrl(cur.video_url);
+            if (!bestProg && typeof vNode.video_url === "string") {
+              bestProg = cleanVideoUrl(vNode.video_url);
               bestW = 720;
             }
             const dm =
-              typeof cur.video_dash_manifest === "string"
-                ? cur.video_dash_manifest
-                : typeof cur.dash_info?.video_dash_manifest === "string"
-                ? cur.dash_info.video_dash_manifest
+              typeof vNode.video_dash_manifest === "string"
+                ? vNode.video_dash_manifest
+                : typeof vNode.dash_info?.video_dash_manifest === "string"
+                ? vNode.dash_info.video_dash_manifest
                 : "";
             out.push({
               code,
@@ -854,7 +916,7 @@
               link: `/reel/${encodeURIComponent(code)}/`,
               views: Number(cur.play_count || cur.view_count || cur.video_view_count || 0),
               likes: Number(cur.like_count || cur.edge_liked_by?.count || 0),
-              duration: Number(cur.video_duration || 0),
+              duration: Number(vNode.video_duration || cur.video_duration || 0),
               author: cur.user?.username || cur.owner?.username || "",
               rank: sourceRank,
             });
@@ -959,30 +1021,63 @@
     try {
       const input = findSearchInput();
       if (!input) return out;
+      const ir = input.getBoundingClientRect();
       const drawer = input.closest('div[role="dialog"], aside');
-      const scope = drawer || input.closest("main") || document.body;
-      const links = scope.querySelectorAll('a[href^="/"]');
-      for (const a of links) {
-        if (a.closest("#gq-search-wrap, nav, footer")) continue;
-        const r = a.getBoundingClientRect();
-        if (r.width < 40 || r.height < 20) continue;
-        if (!drawer && r.left < 92) continue; // skip left nav rail
-        const href = a.getAttribute("href") || "";
-        const m = href.match(/^\/([A-Za-z0-9._]{2,30})\/?$/);
-        if (!m) continue;
-        const uname = m[1];
+      const scope = drawer || document.body;
+
+      const pushUser = (uname, fullName, verified) => {
+        if (!uname) return;
         const low = uname.toLowerCase();
-        if (RESERVED_PATHS.has(low) || seen.has(low)) continue;
+        if (RESERVED_PATHS.has(low) || seen.has(low)) return;
+        if (!/^[a-z0-9._]{2,30}$/i.test(uname) || !/[a-z]/i.test(uname)) return;
         seen.add(low);
-        const textLines = (a.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
         out.push({
           pk: "",
           username: uname,
-          full_name: textLines[1] || "",
-          is_verified: Boolean(a.querySelector('svg[aria-label="Verified"]')),
+          full_name: fullName || "",
+          is_verified: Boolean(verified),
           is_private: false,
         });
-        if (out.length >= 10) break;
+      };
+
+      // 1. Standard <a> account links (handles both /user/ and /user/?query=...)
+      const links = scope.querySelectorAll('a[href]');
+      for (const a of links) {
+        if (a.closest("#gq-search-wrap, nav, footer")) continue;
+        const r = a.getBoundingClientRect();
+        if (r.width < 40 || r.height < 18) continue;
+        if (r.top < ir.top - 10 || r.top > window.innerHeight) continue;
+        if (!drawer && r.left < 92) continue;
+        let pathname = "";
+        try {
+          const parsed = new URL(a.href, location.origin);
+          if (parsed.origin !== location.origin) continue;
+          pathname = parsed.pathname;
+        } catch {
+          continue;
+        }
+        const m = pathname.match(/^\/([A-Za-z0-9._]{2,30})\/?$/);
+        if (!m) continue;
+        const textLines = (a.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+        pushUser(m[1], textLines[1] || "", a.querySelector('svg[aria-label="Verified"]'));
+        if (out.length >= 10) return out;
+      }
+
+      // 2. Non-<a> React button/link rows rendered right under the search bar
+      if (!out.length) {
+        const rows = scope.querySelectorAll('div[role="button"], div[role="link"]');
+        for (const el of rows) {
+          if (el.closest("#gq-search-wrap, nav, footer")) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 120 || r.height < 36 || r.height > 90) continue;
+          if (r.top < ir.bottom - 4 || r.top > ir.bottom + 540) continue;
+          if (!drawer && r.left < 92) continue;
+          if (!el.querySelector("img")) continue; // account rows have an avatar <img>
+          const lines = (el.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+          const candidate = lines[0]?.replace(/\s+Verified$/i, "").trim() || "";
+          pushUser(candidate, lines[1] || "", el.querySelector('svg[aria-label="Verified"]'));
+          if (out.length >= 10) break;
+        }
       }
     } catch {}
     return out;
@@ -1245,10 +1340,6 @@
     isSearching = true;
     isLoadingMore = false;
     syncTabs();
-
-    // Ensure we have IG's live session claim/headers (fast 250ms cap)
-    await refreshIgHeaders();
-    if (seq !== searchSeq || signal.aborted) return;
 
     const state = emptyData();
     const seenVideoCodes = new Set();

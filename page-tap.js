@@ -454,26 +454,27 @@
     } catch {}
   }
 
-  /* ---------------- Passive fetch & XHR tap ---------------- */
+  /* ---------------- Passive fetch & XHR tap + MAIN-world RPC fetch ---------------- */
+
+  const nativeFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
 
   try {
-    const origFetch = window.fetch;
-    if (typeof origFetch === "function") {
+    if (nativeFetch) {
       window.fetch = function (...args) {
         try {
           const url = typeof args[0] === "string" ? args[0] : args[0]?.url || "";
-          if (/\/graphql\/query|\/api\/v1\//i.test(url)) {
+          if (/\/api\/graphql|\/graphql\/query|\/api\/v1\//i.test(url)) {
             captureHeadersFromInit(args[1]?.headers);
             if (args[0] && typeof args[0] === "object" && args[0].headers) {
               captureHeadersFromInit(args[0].headers);
             }
           }
         } catch {}
-        const p = origFetch.apply(this, args);
+        const p = nativeFetch(...args);
         try {
           const url = typeof args[0] === "string" ? args[0] : args[0]?.url || "";
-          const isApi = /\/graphql\/query|\/api\/v1\/|\/reel\/|\/p\//i.test(url);
-          const isSearch = /search|topsearch|serp|blended|graphql\/query/i.test(url);
+          const isApi = /\/api\/graphql|\/graphql\/query|\/api\/v1\/|\/reel\/|\/p\//i.test(url);
+          const isSearch = /search|topsearch|serp|blended|\/api\/graphql|graphql\/query/i.test(url);
           if (isApi || isSearch) {
             p.then((res) => {
               try {
@@ -510,8 +511,8 @@
     XMLHttpRequest.prototype.send = function (...args) {
       try {
         const u = this.__gqUrl || "";
-        const isApi = /\/graphql\/query|\/api\/v1\//i.test(u);
-        const isSearch = /search|topsearch|serp|blended|graphql\/query/i.test(u);
+        const isApi = /\/api\/graphql|\/graphql\/query|\/api\/v1\//i.test(u);
+        const isSearch = /search|topsearch|serp|blended|\/api\/graphql|graphql\/query/i.test(u);
         if (isApi || isSearch) {
           this.addEventListener("load", () => {
             try {
@@ -667,6 +668,67 @@
         { source: "gramiqo-main", type: "IG_HEADERS_RES", reqId: msg.reqId || "", headers: readLiveHeaders() },
         "*"
       );
+      return;
+    }
+
+    // Execute same-origin Instagram API/HTML fetches right inside MAIN world
+    // so Origin is https://www.instagram.com (never chrome-extension://) and POST works!
+    if (msg.type === "MAIN_FETCH" && msg.reqId && msg.url) {
+      const reqId = msg.reqId;
+      const url = String(msg.url);
+      const method = String(msg.method || "GET").toUpperCase();
+      const timeoutMs = Number(msg.timeout) || 3800;
+      if (!nativeFetch || !/^https:\/\/(?:www|i)\.instagram\.com\//i.test(url)) {
+        window.postMessage({ source: "gramiqo-main", type: "MAIN_FETCH_RES", reqId, ok: false, status: 0, text: "" }, "*");
+        return;
+      }
+      (async () => {
+        const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+        try {
+          const hdrs = readLiveHeaders();
+          const csrfM = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+          const csrf = csrfM ? csrfM[1] : "";
+          let reqHeaders;
+          if (msg.asHtml) {
+            reqHeaders = { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" };
+          } else {
+            reqHeaders = {
+              "x-ig-app-id": hdrs["x-ig-app-id"] || "936619743392459",
+              "x-requested-with": "XMLHttpRequest",
+              "x-csrftoken": csrf,
+              Accept: "*/*",
+            };
+            if (hdrs["x-ig-www-claim"] && hdrs["x-ig-www-claim"] !== "0") {
+              reqHeaders["x-ig-www-claim"] = hdrs["x-ig-www-claim"];
+            }
+            if (msg.body) {
+              reqHeaders["Content-Type"] = "application/x-www-form-urlencoded";
+            }
+          }
+          const res = await nativeFetch(url, {
+            method,
+            credentials: "include",
+            headers: reqHeaders,
+            body: msg.body || undefined,
+            signal: ctrl?.signal,
+          });
+          const claim = res.headers?.get?.("x-ig-set-www-claim");
+          if (claim) captureHeader("x-ig-www-claim", claim);
+          const text = res.ok ? await res.text() : "";
+          window.postMessage(
+            { source: "gramiqo-main", type: "MAIN_FETCH_RES", reqId, ok: res.ok, status: res.status, text },
+            "*"
+          );
+        } catch {
+          window.postMessage(
+            { source: "gramiqo-main", type: "MAIN_FETCH_RES", reqId, ok: false, status: 0, text: "" },
+            "*"
+          );
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      })();
       return;
     }
 
