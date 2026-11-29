@@ -148,37 +148,68 @@ function extractIgMedia(text, videos, audios, images) {
 
 async function fetchIgGraphqlPublic(code) {
   try {
-    const form = new URLSearchParams({
-      variables: JSON.stringify({
-        shortcode: code,
-        fetch_tagged_user_count: null,
-        hoisted_comment_id: null,
-        hoisted_reply_id: null,
-      }),
-      doc_id: "8845758582119845",
-      lsd: "AVqbxe3J_YA",
+    // 1. Grab fresh anonymous csrftoken + LSD token from Instagram
+    const r0 = await fetch(`https://www.instagram.com/reel/${encodeURIComponent(code)}/`, {
+      headers: { "User-Agent": UA, Accept: "text/html" },
+      signal: AbortSignal.timeout(7000),
     });
-    const r = await fetch("https://www.instagram.com/graphql/query", {
-      method: "POST",
-      headers: {
-        "User-Agent": UA,
-        "Content-Type": "application/x-www-form-urlencoded",
-        "X-IG-App-ID": "936619743392459",
-        "X-FB-LSD": "AVqbxe3J_YA",
-        "X-ASBD-ID": "129477",
-        "Sec-Fetch-Site": "same-origin",
-        Referer: `https://www.instagram.com/reel/${encodeURIComponent(code)}/`,
-      },
-      body: form.toString(),
-      signal: AbortSignal.timeout(9000),
-    });
-    if (!r.ok) return null;
-    const j = await r.json();
-    const media = j?.data?.xdt_shortcode_media;
-    if (!media) return null;
-    return media;
+    const html0 = r0.ok ? await r0.text() : "";
+    const setCookies = typeof r0.headers.getSetCookie === "function" ? r0.headers.getSetCookie() : [];
+    const cookieStr = setCookies.map((c) => c.split(";")[0]).join("; ");
+    const csrf = (cookieStr.match(/csrftoken=([^;]+)/) || html0.match(/"csrf_token":"([^"]+)"/) || [])[1] || "";
+    const lsd = (html0.match(/"LSD",\[\],\{"token":"([^"]+)"\}/) || html0.match(/"lsd":"([^"]+)"/) || [])[1] || "AVqbxe3J_YA";
+
+    for (const [endpoint, docId] of [
+      ["https://www.instagram.com/graphql/query", "8845758582119845"],
+      ["https://www.instagram.com/api/graphql", "8845758582119845"],
+      ["https://www.instagram.com/api/graphql", "10015901848480474"],
+    ]) {
+      const form = new URLSearchParams({
+        av: "0",
+        __d: "www",
+        __user: "0",
+        __a: "1",
+        lsd,
+        fb_api_caller_class: "RelayModern",
+        fb_api_req_friendly_name: "PolarisPostActionLoadPostQueryQuery",
+        variables: JSON.stringify({
+          shortcode: code,
+          fetch_tagged_user_count: null,
+          hoisted_comment_id: null,
+          hoisted_reply_id: null,
+        }),
+        doc_id: docId,
+      });
+      const r = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "User-Agent": UA,
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-CSRFToken": csrf,
+          "X-IG-App-ID": "936619743392459",
+          "X-FB-LSD": lsd,
+          "X-ASBD-ID": "129477",
+          "X-FB-Friendly-Name": "PolarisPostActionLoadPostQueryQuery",
+          Origin: "https://www.instagram.com",
+          Referer: `https://www.instagram.com/reel/${encodeURIComponent(code)}/`,
+          "Sec-Fetch-Site": "same-origin",
+          "Sec-Fetch-Mode": "cors",
+          ...(cookieStr ? { Cookie: cookieStr } : {}),
+        },
+        body: form.toString(),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) continue;
+      const j = await r.json().catch(() => null);
+      const media = j?.data?.xdt_shortcode_media;
+      if (media) return { media, html0, gated: false };
+      if (j?.require_login || j?.errors?.some((e) => e?.code === 1675004)) {
+        return { media: null, html0, gated: true };
+      }
+    }
+    return { media: null, html0, gated: false };
   } catch {
-    return null;
+    return { media: null, html0: "", gated: false };
   }
 }
 
@@ -191,9 +222,10 @@ async function resolveInstagram(target, code) {
   let author = "";
   let thumb = "";
 
-  // 1. Public Instagram GraphQL shortcode query (fast & reliable from serverless IPs)
-  const gqlMedia = await fetchIgGraphqlPublic(code);
-  if (gqlMedia) {
+  // 1. Public Instagram GraphQL shortcode query with live csrf + lsd
+  const gqlRes = await fetchIgGraphqlPublic(code);
+  if (gqlRes?.media) {
+    const gqlMedia = gqlRes.media;
     title = String(gqlMedia.edge_media_to_caption?.edges?.[0]?.node?.text || "").slice(0, 140);
     author = String(gqlMedia.owner?.username || "");
     thumb = cleanUrl(gqlMedia.display_url || gqlMedia.thumbnail_src || "");
@@ -203,30 +235,24 @@ async function resolveInstagram(target, code) {
     }
     extractIgMedia(JSON.stringify(gqlMedia), videos, audios, images);
   }
+  if (gqlRes?.html0) {
+    extractIgMedia(gqlRes.html0, videos, audios, images);
+  }
 
-  // 2. Embed captioned & Reel HTML fallbacks
-  let pageHtml = "";
+  // 2. Embed captioned fallback
   if (!videos.size) {
     for (const u of [
       `https://www.instagram.com/p/${enc}/embed/captioned/`,
       `https://www.instagram.com/reel/${enc}/embed/`,
-      `https://www.instagram.com/reel/${enc}/`,
     ]) {
-      const html = await getText(u, 8500);
+      const html = await getText(u, 7500);
       if (!html) continue;
-      if (!pageHtml) pageHtml = html;
       extractIgMedia(html, videos, audios, images);
       if (videos.size) break;
     }
   }
 
-  if (!videos.size && !images.size) {
-    if (/login|not-logged-in/i.test(pageHtml.slice(0, 3000)) && pageHtml.length < 12000) {
-      return { status: 403, body: { ok: false, error: "private-or-login" } };
-    }
-    return { status: 404, body: { ok: false, error: "not-found-or-private" } };
-  }
-
+  // Always grab oembed metadata (works reliably even when video stream is login-gated)
   if (!title || !author || !thumb) {
     try {
       const r = await fetch(`https://www.instagram.com/api/v1/oembed/?url=${encodeURIComponent(target)}`, {
@@ -240,6 +266,16 @@ async function resolveInstagram(target, code) {
         if (!thumb) thumb = cleanUrl(j.thumbnail_url || "");
       }
     } catch {}
+  }
+
+  if (!videos.size && !images.size) {
+    if (gqlRes?.gated || title || author) {
+      return {
+        status: 403,
+        body: { ok: false, error: "instagram-login-required", title, author, thumbnail: thumb },
+      };
+    }
+    return { status: 404, body: { ok: false, error: "not-found-or-private" } };
   }
 
   const isVideo = videos.size > 0;

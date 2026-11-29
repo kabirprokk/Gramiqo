@@ -86,10 +86,11 @@ export function WebDownloader({ standalone = false, initialParams = {} }) {
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
         const err = data?.error || `HTTP ${res.status}`;
+        const label = data?.author ? ` (@${data.author})` : "";
         setStatus({
           type: "err",
           text: /private|login/i.test(err)
-            ? "Private or login-gated post. Open it with the Chrome extension installed"
+            ? `Instagram gated anonymous server downloads for this Reel${label}. Open it with the Gramiqo Chrome extension for instant 1-click 1080p MP4 / 320k MP3.`
             : `Could not resolve that link (${err})`,
         });
         return;
@@ -148,8 +149,8 @@ export function WebDownloader({ standalone = false, initialParams = {} }) {
           type="url"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="https://www.instagram.com/reel/…"
-          aria-label="Instagram link"
+          placeholder="https://www.instagram.com/reel/… or youtube.com/watch?v=…"
+          aria-label="Instagram or YouTube link"
           className="h-11 flex-1 rounded-[10px] border border-[#efe9de]/12 bg-[#262421] px-4 text-[14px] text-[#efe9de] placeholder:text-[#8a847a] outline-none transition-colors duration-150 focus:border-[#efe9de]/35"
         />
         <button
