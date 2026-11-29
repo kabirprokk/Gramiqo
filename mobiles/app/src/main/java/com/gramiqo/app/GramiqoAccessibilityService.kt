@@ -2,16 +2,20 @@ package com.gramiqo.app
 
 import android.accessibilityservice.AccessibilityService
 import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadata
 import android.media.session.MediaSessionManager
-import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +25,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -42,10 +47,28 @@ class GramiqoAccessibilityService : AccessibilityService() {
 
     private val targetPackages = setOf("com.instagram.android", "com.google.android.youtube")
     private var currentPackage = ""
+    private var downloadReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
         prefs = getSharedPreferences("gramiqo_overlay", Context.MODE_PRIVATE)
+        downloadReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val url = intent?.getStringExtra("url") ?: return
+                val mode = intent.getStringExtra("mode") ?: "mp4"
+                Log.d("Gramiqo", "broadcast received: ${url.take(80)} mode=$mode")
+                if (url.startsWith("http")) resolveAndDownload(url, mode)
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(downloadReceiver, IntentFilter("com.gramiqo.DOWNLOAD"), Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(downloadReceiver, IntentFilter("com.gramiqo.DOWNLOAD"))
+            }
+        } catch (e: Exception) {
+            Log.e("Gramiqo", "receiver register failed", e)
+        }
     }
 
     override fun onServiceConnected() {
@@ -63,10 +86,12 @@ class GramiqoAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        hideOverlay()
+        // Keep the overlay visible; hiding here also caused flicker.
     }
 
     override fun onDestroy() {
+        downloadReceiver?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
+        downloadReceiver = null
         hideOverlay()
         super.onDestroy()
     }
@@ -189,66 +214,167 @@ class GramiqoAccessibilityService : AccessibilityService() {
     }
 
     private fun getLink(): String {
-        // 1. YouTube: read current video from MediaSession (no clipboard needed)
-        if (currentPackage == "com.google.android.youtube") {
+        // YouTube: current video from MediaSession. No clipboard needed.
+        if (currentPackage == "com.google.android.youtube" ||
+            currentPackage == "com.google.android.youtube.mp"
+        ) {
             try {
                 val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-                val sessions = msm.getActiveSessions(null)
-                for (ctrl in sessions) {
+                for (ctrl in msm.getActiveSessions(null)) {
                     val pkg = ctrl.packageName ?: ""
                     if (!pkg.contains("youtube")) continue
-                    val id = (ctrl.metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
-                        ?: ctrl.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
-                        ?: "").let { extractYTId(it) }
+                    val meta = ctrl.metadata ?: continue
+                    val raw = meta.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
+                        ?: meta.getString(MediaMetadata.METADATA_KEY_TITLE)
+                        ?: ""
+                    val id = extractYTId(raw)
                     if (!id.isNullOrBlank()) return "https://www.youtube.com/watch?v=$id"
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.d("Gramiqo", "media session read failed: ${e.message}")
+            }
         }
-
-        // 2. Clipboard fallback (IG share link, or copied YT link)
-        val text = try {
-            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                .primaryClip?.getItemAt(0)?.text?.toString()?.trim() ?: ""
-        } catch (_: Exception) { "" }
-
-        val url = Regex("https?://[^\\s]+").find(text)?.value?.trim().orEmpty()
-        if (url.isNotBlank()) return url
-
-        // 3. Last resolved link from app
-        return prefs.getString("last_link", "") ?: ""
+        // Never read clipboard from background: Samsung blocks it and it can return stale links.
+        return ""
     }
 
     private fun extractYTId(s: String): String? {
-        val patterns = listOf(
-            Regex("([A-Za-z0-9_-]{11})"),
-            Regex("v=([A-Za-z0-9_-]{11})"),
-            Regex("youtu\\.be/([A-Za-z0-9_-]{11})")
-        )
-        for (p in patterns) {
-            val m = p.find(s)
-            if (m != null) return m.groupValues[1]
+        val v = s.trim()
+        if (v.matches(Regex("[A-Za-z0-9_-]{11}"))) return v
+        Regex("[?&]v=([A-Za-z0-9_-]{11})").find(v)?.let { return it.groupValues[1] }
+        Regex("youtu\\.be/([A-Za-z0-9_-]{11})").find(v)?.let { return it.groupValues[1] }
+        Regex("/(?:embed|shorts)/([A-Za-z0-9_-]{11})").find(v)?.let { return it.groupValues[1] }
+        return null
+    }
+
+    private fun findNode(root: AccessibilityNodeInfo?, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (root == null) return null
+        if (predicate(root)) return root
+        for (i in 0 until root.childCount) {
+            val found = findNode(root.getChild(i), predicate)
+            if (found != null) return found
         }
         return null
     }
 
+    private fun isCopyLink(n: AccessibilityNodeInfo): Boolean {
+        val t = n.text?.toString().orEmpty()
+        val d = n.contentDescription?.toString().orEmpty()
+        return t.contains("Copy link", true) || d.contains("Copy link", true) ||
+            t.contains("Copy URL", true) || d.contains("Copy URL", true) ||
+            t.equals("Copy to clipboard", true) || d.equals("Copy to clipboard", true)
+    }
+
+    private fun clickNode(n: AccessibilityNodeInfo): Boolean {
+        var target: AccessibilityNodeInfo? = n
+        while (target != null && !target.isClickable) target = target.parent
+        return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }
+
+    private fun clearClipboard() {
+        try {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("Gramiqo", ""))
+        } catch (_: Exception) {}
+    }
+
+    /** Auto-taps More/Share -> Copy link, then focuses Gramiqo so it can legally read the clipboard. */
+    private fun autoShare(mode: String) {
+        val root = rootInActiveWindow
+        if (root == null) { toast("Open a video, then tap again"); downloading = false; return }
+
+        val pkg = root.packageName?.toString().orEmpty()
+        val trigger = findNode(root) { n ->
+            val d = n.contentDescription?.toString().orEmpty()
+            val rid = n.viewIdResourceName.orEmpty()
+            if (pkg == "com.instagram.android") {
+                rid.contains("more_button", true) || rid.contains("direct_share_button", true) ||
+                    d.equals("More", true) || d.equals("Share", true) || d.equals("Options", true)
+            } else {
+                d.contains("Share", true) || rid.contains("share", true)
+            }
+        }
+
+        if (trigger == null) {
+            toast("Open a video, then tap again")
+            downloading = false
+            return
+        }
+        clickNode(trigger)
+
+        handler.postDelayed({
+            val menu = rootInActiveWindow
+            val copy = findNode(menu) { isCopyLink(it) }
+            if (copy != null) {
+                clearClipboard()
+                clickNode(copy)
+                launchClipboardReader()
+            } else {
+                val share = findNode(menu) { n ->
+                    val t = n.text?.toString().orEmpty()
+                    val d = n.contentDescription?.toString().orEmpty()
+                    (t.equals("Share", true) || d.equals("Share", true)) && n.isClickable
+                }
+                if (share != null) {
+                    clickNode(share)
+                    handler.postDelayed({ findCopyUrlAndLaunch() }, 700)
+                } else {
+                    findCopyUrlAndLaunch()
+                }
+            }
+        }, 700)
+    }
+
+    private fun findCopyUrlAndLaunch() {
+        val root = rootInActiveWindow
+        val copy = findNode(root) { isCopyLink(it) }
+        if (copy != null) {
+            clearClipboard()
+            clickNode(copy)
+        }
+        launchClipboardReader()
+    }
+
+    private fun launchClipboardReader() {
+        handler.postDelayed({
+            val intent = Intent(this, MainActivity::class.java)
+            intent.putExtra("read_clipboard", true)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            try {
+                startActivity(intent)
+            } catch (e: Exception) {
+                Log.e("Gramiqo", "could not open Gramiqo to read link", e)
+                downloading = false
+            }
+        }, 450)
+    }
+
     private fun triggerDownload(mode: String) {
+        Log.d("Gramiqo", "button tapped: $mode")
         if (downloading) {
             toast("Already downloading…")
             return
         }
-        val link = getLink()
-        if (!link.startsWith("http")) {
-            toast("Share or copy the video link first, then tap")
-            return
-        }
-        prefs.edit().putString("last_link", link).apply()
         downloading = true
-        toast("Resolving…")
+        toast("Getting video…")
+
+        val known = getLink()
+        Log.d("Gramiqo", "known link: ${known.take(80)}")
+        if (known.startsWith("http")) {
+            resolveAndDownload(known, mode)
+        } else {
+            prefs.edit().putString("pending_mode", mode).apply()
+            autoShare(mode)
+        }
+    }
+
+    private fun resolveAndDownload(link: String, mode: String) {
+        prefs.edit().putString("last_link", link).apply()
         scope.launch {
             try {
                 val res = withContext(Dispatchers.IO) { ResolveClient.resolve(link) }
                 if (!res.ok || res.medias.isEmpty()) {
-                    toast(res.error ?: "Could not resolve — try sharing the link again")
+                    toast(res.error ?: "Could not resolve video")
                     return@launch
                 }
                 val pick = pickMedia(res, mode)
@@ -268,7 +394,7 @@ class GramiqoAccessibilityService : AccessibilityService() {
                         "Gramiqo_${System.currentTimeMillis()}.$ext"
                     )
                 dm.enqueue(req)
-                toast("Downloading ${pick.quality.ifBlank { mode.uppercase() }}")
+                toast(if (mode == "mp3") "Saving audio to Gallery" else "Saving video to Gallery")
             } catch (e: Exception) {
                 toast("Error: ${e.message}")
             } finally {

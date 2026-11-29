@@ -41,11 +41,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val shared = extractShared(intent)
-        if (shared.isNotBlank()) {
-            getSharedPreferences("gramiqo_overlay", Context.MODE_PRIVATE)
-                .edit().putString("last_link", shared).apply()
-        }
+        processIntent(intent)
 
         setContent {
             GramiqoTheme {
@@ -66,11 +62,31 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val shared = extractShared(intent)
-        if (shared.isNotBlank()) {
-            getSharedPreferences("gramiqo_overlay", Context.MODE_PRIVATE)
-                .edit().putString("last_link", shared).apply()
+        processIntent(intent)
+    }
+
+    private fun processIntent(i: Intent?) {
+        val fromClipboard = i?.getBooleanExtra("read_clipboard", false) == true
+        val link = if (fromClipboard) {
+            val url = readClipboardUrl()
+            android.util.Log.d("Gramiqo", "clipboard read in foreground: ${url.take(80)}")
+            url
+        } else {
+            extractShared(i)
         }
+        if (link.isNotBlank()) handleShared(link, fromClipboard)
+    }
+
+    private fun handleShared(link: String, fromClipboard: Boolean = false) {
+        android.util.Log.d("Gramiqo", "shared link received: ${link.take(100)}")
+        val prefs = getSharedPreferences("gramiqo_overlay", Context.MODE_PRIVATE)
+        val mode = prefs.getString("pending_mode", "mp4") ?: "mp4"
+        prefs.edit().putString("last_link", link).apply()
+        val broadcast = Intent("com.gramiqo.DOWNLOAD").setPackage(packageName)
+        broadcast.putExtra("url", link)
+        broadcast.putExtra("mode", mode)
+        sendBroadcast(broadcast)
+        if (fromClipboard) moveTaskToBack(true) else finish()
     }
 
     private fun isAccessibilityEnabled(): Boolean {
@@ -87,6 +103,14 @@ class MainActivity : ComponentActivity() {
             intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
             startActivity(intent)
         } catch (_: Exception) {}
+    }
+
+    private fun readClipboardUrl(): String {
+        return try {
+            val text = (getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                .primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+            Regex("https?://[^\\s]+").find(text)?.value?.trim().orEmpty()
+        } catch (_: Exception) { "" }
     }
 
     private fun extractShared(i: Intent?): String {
@@ -147,7 +171,7 @@ private fun MainScreen(enabled: Boolean, onEnable: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = if (enabled)
-                            "Open Instagram or YouTube. Tap the Gramiqo MP4 / MP3 buttons on any video."
+                            "Open Instagram or YouTube. Tap MP4 or MP3 — Gramiqo grabs the link and saves it automatically."
                         else
                             "Enable Gramiqo so the MP4 / MP3 buttons can appear on Instagram and YouTube.",
                         color = Color(0xFFAAA49E),
@@ -174,7 +198,7 @@ private fun MainScreen(enabled: Boolean, onEnable: () -> Unit) {
 
             Spacer(Modifier.height(20.dp))
             Text(
-                text = "Tip: drag the buttons anywhere. Tap MP3 for audio, MP4 for video.",
+                text = "Drag the buttons anywhere. MP4 saves video, MP3 saves audio.",
                 color = Color(0xFF77726C),
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center
