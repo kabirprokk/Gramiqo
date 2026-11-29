@@ -14,12 +14,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.navigation.NavController
 import com.gramiqo.app.ui.theme.Ink
 
-import androidx.compose.ui.platform.LocalContext
-...
 @Composable
 fun BrowserScreen(nav: NavController, initialUrl: String? = null) {
     val context = LocalContext.current

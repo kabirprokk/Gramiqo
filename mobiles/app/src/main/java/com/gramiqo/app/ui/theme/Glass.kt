@@ -28,7 +28,7 @@ fun Modifier.glass(
         .border(1.dp, GlassBorder, shape)
         .graphicsLayer {
             shadowElevation = 12f
-            shape = shape
+            this.shape = shape
             clip = true
         }
 }
