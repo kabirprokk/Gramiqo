@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import com.gramiqo.app.ui.screens.SaverScreen
+import com.gramiqo.app.ui.screens.HomeScreen
 import com.gramiqo.app.ui.theme.GramiqoTheme
 
 class MainActivity : ComponentActivity() {
@@ -18,7 +18,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             GramiqoTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    SaverScreen(initialUrl = shared)
+                    HomeScreen(initialUrl = shared)
                 }
             }
         }
