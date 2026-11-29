@@ -37,7 +37,6 @@ class GramiqoAccessibilityService : AccessibilityService() {
     private var overlay: View? = null
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(Dispatchers.Main)
-    private var inTarget = false
     private var downloading = false
     private lateinit var prefs: SharedPreferences
 
@@ -49,15 +48,18 @@ class GramiqoAccessibilityService : AccessibilityService() {
         prefs = getSharedPreferences("gramiqo_overlay", Context.MODE_PRIVATE)
     }
 
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        // Persistent overlay: never auto-hide on random accessibility events.
+        // This is what caused the blinking/flickering in Instagram/YouTube.
+        handler.post { showOverlay() }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Remember foreground package for YouTube link detection only.
+        // Do NOT add/remove the overlay here — that caused flicker.
         val pkg = event?.packageName?.toString() ?: return
-        val nowTarget = pkg in targetPackages
-        if (nowTarget == inTarget && pkg == currentPackage) return
-        inTarget = nowTarget
-        currentPackage = pkg
-        handler.post {
-            if (nowTarget) showOverlay() else hideOverlay()
-        }
+        if (pkg != packageName && pkg.isNotBlank()) currentPackage = pkg
     }
 
     override fun onInterrupt() {
