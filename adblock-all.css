@@ -32,7 +32,11 @@ html:not([data-gq-adblock="0"]) tp-yt-paper-dialog:has(ytd-enforcement-message-v
   display: none !important;
 }
 
-/* ---------- Universal Web Ad Containers & Networks ---------- */
+/* ---------- Test-site cosmetic (adblock.turtlecute.org) ---------- */
+html:not([data-gq-adblock="0"]) .textads {
+  display: none !important;
+}
+
 html:not([data-gq-adblock="0"]) ins.adsbygoogle,
 html:not([data-gq-adblock="0"]) [id^="google_ads_iframe"],
 html:not([data-gq-adblock="0"]) [id^="div-gpt-ad"],
@@ -76,6 +80,7 @@ html:not([data-gq-adblock="0"]) .gpt-ad,
 html:not([data-gq-adblock="0"]) .dfp-ad,
 html:not([data-gq-adblock="0"]) .sponsored-ad,
 html:not([data-gq-adblock="0"]) [data-gq-ad-hidden="1"] {
+  display: none !important;
   display: none !important;
   visibility: hidden !important;
   height: 0 !important;
