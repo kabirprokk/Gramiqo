@@ -9,7 +9,6 @@
   const ic = (name, size) =>
     window.GramiqoIcons ? window.GramiqoIcons.svg(name, size || 14) : "";
 
-  const BRIDGE_URL = "http://127.0.0.1:8765/gramiqo";
   const DEFAULTS = { ytEnabled: true, showMp3: true };
 
   let settings = { ...DEFAULTS };
@@ -607,7 +606,7 @@
     // CORS-free fallback via MV3 background service worker (for manifest.googlevideo.com HLS etc.)
     const r = await sendBg({ type: "GRAMI_FETCH_RANGE", url, rangeHeader, method }, 35000);
     if (!r || !r.ok) {
-      throw new Error(r?.error || "range-fetch-failed");
+      return new Response(null, { status: r?.status || 403 });
     }
     const bytes = r.base64 ? base64ToUint8(r.base64) : new Uint8Array(0);
     const headers = new Headers();
@@ -653,31 +652,6 @@
         "*"
       );
     });
-  }
-
-  async function tryLocalBridge(videoUrl, filename, format, startSec, endSec) {
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 120);
-      const ping = await fetch(BRIDGE_URL, { method: "GET", signal: ctrl.signal });
-      clearTimeout(timer);
-      if (!ping.ok) return null;
-      const body = { url: videoUrl, filename, format };
-      if (startSec != null && endSec != null && endSec > startSec + 0.25) {
-        body.start = Number(startSec.toFixed(2));
-        body.end = Number(endSec.toFixed(2));
-      }
-      const res = await fetch(BRIDGE_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) return null;
-      const json = await res.json();
-      return json?.saved ? json : null;
-    } catch {
-      return null;
-    }
   }
 
   /* ---------------- On-device 320kbps MP3 Encoder (zero-clamp MessageChannel) ---------------- */
@@ -827,20 +801,11 @@
       const reqStart = trimmed ? trimStart : 0;
       const reqEnd = trimmed ? trimEnd : (duration || getActiveVideo()?.duration || 0);
 
-      // 0. Check instant in-RAM 1080p/4K MSE capture & optional local bridge in parallel (< 120ms!)
-      const bridgeFname = cleanFilename(title, clipTag, fmt);
-      const [bridged, mseClip] = await Promise.all([
-        tryLocalBridge(pageUrl, bridgeFname, fmt, sSec, eSec),
+      // 0. Check instant in-RAM 1080p/4K MSE capture (< 10ms, zero mixed-content errors!)
+      const mseClip =
         reqEnd > 0.5
-          ? requestMseClip(vid, reqStart, reqEnd, fmt === "mp4", true)
-          : Promise.resolve(null),
-      ]);
-
-      if (bridged?.saved) {
-        setLabel("Saved ✓", "is-done");
-        toast(trimmed ? `Saved trimmed ${fmt.toUpperCase()} via yt-dlp` : `Saved full-quality ${fmt.toUpperCase()}`);
-        return;
-      }
+          ? await requestMseClip(vid, reqStart, reqEnd, fmt === "mp4", true)
+          : null;
 
       // TIER 0: Instant TRUE 1080p/1440p/4K from player's buffered MSE RAM (0 network, 0 403, works on SABR!)
       if (fmt === "mp4" && mseClip?.vBuf && mseClip?.aBuf && (mseClip.vRes >= 720 || mseClip.vRes === 0) && typeof mux === "function") {

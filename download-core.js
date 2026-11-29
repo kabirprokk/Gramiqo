@@ -651,29 +651,9 @@
 
   /* ---------------- Optional Local Bridge & Site Handoff ---------------- */
 
-  async function tryLocalBridge(pageUrl, filename, format = "mp4") {
-    try {
-      const pingCtrl = new AbortController();
-      const pingTimer = setTimeout(() => pingCtrl.abort(), 120);
-      const ping = await fetch(BRIDGE_URL, { method: "GET", signal: pingCtrl.signal });
-      clearTimeout(pingTimer);
-      if (!ping.ok) return null;
-
-      const res = await fetch(BRIDGE_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          url: String(pageUrl || location.href),
-          filename: sanitizeName(filename, format),
-          format,
-        }),
-      });
-      if (!res.ok) return null;
-      const j = await res.json().catch(() => null);
-      return j && j.saved ? j : null;
-    } catch {
-      return null;
-    }
+  async function tryLocalBridge() {
+    // Disabled in content scripts to avoid Chrome mixed-content errors on https:// pages
+    return null;
   }
 
   let lastSiteOpen = 0;
