@@ -17,7 +17,7 @@ import { InteractivePreview } from "./components/InteractivePreview.jsx";
 import { WebDownloader } from "./components/WebDownloader.jsx";
 
 const ZIP_URL = "/gramiqo-extension.zip";
-const ZIP_FILENAME = "Gramiqo-v3.1.0.zip";
+const ZIP_FILENAME = "Gramiqo-v3.1.1.zip";
 const REPO_URL = "https://github.com/kabirprokk/Gramiqo";
 const ISSUE_URL = "https://github.com/kabirprokk/Gramiqo/issues/new";
 const EASE = [0.22, 1, 0.36, 1];

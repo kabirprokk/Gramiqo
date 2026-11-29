@@ -159,7 +159,7 @@
 
       let parent = el.parentElement;
       let depth = 0;
-      while (parent && parent !== document.documentElement && depth < 14) {
+      while (parent && parent !== document.body && parent !== document.documentElement && depth < 40) {
         const cs = getComputedStyle(parent);
         const ovX = cs.overflowX || cs.overflow || "";
         const ovY = cs.overflowY || cs.overflow || "";
@@ -173,6 +173,14 @@
             top = Math.max(top, pr.top);
             bottom = Math.min(bottom, pr.bottom);
           }
+        }
+        // A media element inside a feed <article> can never legally render outside its own post card
+        if (parent.tagName === "ARTICLE") {
+          const ar = parent.getBoundingClientRect();
+          left = Math.max(left, ar.left);
+          right = Math.min(right, ar.right);
+          top = Math.max(top, ar.top);
+          bottom = Math.min(bottom, ar.bottom);
         }
         parent = parent.parentElement;
         depth++;
@@ -217,12 +225,19 @@
 
   function isPointOwnedBy(el, x, y) {
     try {
-      const hit = document.elementFromPoint(x, y);
+      const stack = typeof document.elementsFromPoint === "function"
+        ? document.elementsFromPoint(x, y)
+        : [document.elementFromPoint(x, y)].filter(Boolean);
+      const hit = stack.find((node) => !node.closest?.("#gq-layer, #gq-scrubber-layer, #gq-toast"));
       if (!hit) return false;
       if (hit === el || el.contains(hit)) return true;
-      // Instagram puts a transparent click-overlay div directly over the <video>
-      // sharing a close common container — accept if hit & el share an immediate media wrapper.
-      const common = el.closest("article") || el.closest('div[role="dialog"]') || el.parentElement?.parentElement;
+      // Instagram puts a transparent click/controls overlay directly over the <video>
+      // inside the same <article>, dialog, or reel container.
+      const common =
+        el.closest("article") ||
+        el.closest('div[role="dialog"]') ||
+        el.parentElement?.parentElement?.parentElement?.parentElement ||
+        el.parentElement?.parentElement;
       return Boolean(common && common.contains(hit));
     } catch {
       return false;
@@ -258,6 +273,10 @@
       if (isElementHiddenOrBlurred(v)) continue;
       const rect = getClippedRect(v);
       if (!rect) continue;
+      // Hit-test the center of the visible rect so off-slide carousel videos behind sidebars/other slides are rejected
+      const midX = (rect.left + rect.right) / 2;
+      const midY = (rect.top + rect.bottom) / 2;
+      if (!isPointOwnedBy(v, midX, midY)) continue;
 
       // Prefer actively playing video on Reels/Stories
       const playBonus = !v.paused && v.readyState >= 2 ? 250000 : 0;
@@ -311,10 +330,9 @@
       chosen.push(c);
     }
 
-    // Photo-only <article> posts
+    // Photo-only <article> posts (or mixed carousels currently on a photo slide)
     for (const art of document.querySelectorAll("article")) {
       if (seenContainers.has(art)) continue;
-      if (art.querySelector("video")) continue;
       const imgs = [...art.querySelectorAll("img")].filter((img) => {
         const s = (img.src || "").toLowerCase();
         if (!s || s.includes("s150x150") || s.includes("emoji") || s.includes("sprite")) return false;
