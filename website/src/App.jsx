@@ -41,12 +41,12 @@ const FAQS = [
 ];
 
 const FEATURES = [
-  { icon: Film, title: "1080p+ MP4", sub: "Full-quality video" },
-  { icon: Music, title: "320 kbps MP3", sub: "Stereo audio" },
-  { icon: Scissors, title: "Clip trimmer", sub: "Any YT segment" },
-  { icon: Search, title: "5-col search", sub: "Instagram grid" },
-  { icon: Shield, title: "Ad blocker", sub: "All sites" },
-  { icon: Zap, title: "Fast mode", sub: "8× fragments" },
+  { icon: Film, title: "1080p+ MP4", sub: "Full-quality video", desc: "Lossless on-device mux" },
+  { icon: Music, title: "320 kbps MP3", sub: "Stereo audio", desc: "Encoded locally" },
+  { icon: Scissors, title: "Clip trimmer", sub: "Any YT segment", desc: "Exact Start → End" },
+  { icon: Search, title: "5-col search", sub: "Instagram grid", desc: "Live as you type" },
+  { icon: Shield, title: "Ad blocker", sub: "All sites", desc: "160+ network rules" },
+  { icon: Zap, title: "Fast mode", sub: "8× fragments", desc: "8 parallel fragments, 10M chunks" },
 ];
 
 export default function App() {
@@ -239,14 +239,23 @@ export default function App() {
             {FEATURES.map((f) => {
               const Icon = f.icon;
               return (
-                <div key={f.title} className="flex items-center gap-4 rounded-[14px] border border-[var(--line)] bg-[var(--bg)] p-5" style={{ boxShadow: "var(--inset-top)" }}>
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-[var(--bg-raised)] text-[var(--accent)]">
-                    <Icon className="h-5 w-5" strokeWidth={1.5} />
+                <div
+                  key={f.title}
+                  className="group rounded-[16px] border border-[var(--line)] bg-[var(--bg-card)] p-6 transition-all duration-200 hover:border-[var(--line-strong)] hover:bg-[var(--bg-raised)]"
+                  style={{ boxShadow: "var(--inset-top)" }}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--accent)]/10 text-[var(--accent)]">
+                      <Icon className="h-5 w-5" strokeWidth={1.5} />
+                    </div>
+                    <span className="rounded-full border border-[var(--line-strong)] bg-[var(--bg-raised)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--ink-3)]">
+                      {f.sub}
+                    </span>
                   </div>
-                  <div>
-                    <div className="text-[15px] font-medium text-[var(--ink)]">{f.title}</div>
-                    <div className="text-[13px] text-[var(--ink-3)]">{f.sub}</div>
-                  </div>
+                  <h3 className="mt-4 text-[16px] font-medium text-[var(--ink)]">{f.title}</h3>
+                  <p className="mt-1 text-[13px] leading-[1.5] text-[var(--ink-3)]">
+                    {f.desc || f.sub}
+                  </p>
                 </div>
               );
             })}
