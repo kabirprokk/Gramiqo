@@ -1068,28 +1068,6 @@
       }
 
       if (fmt === "mp4") {
-        // FAST PATH (no helper): for full (non-trimmed) downloads, grab the best
-        // progressive single file directly via the browser — instant, no muxing,
-        // no auto-buffer. Trimmed clips still need the mux tiers below.
-        if (!trimmed && progressives.length) {
-          const bestProg = progressives
-            .filter((p) => p?.url)
-            .sort((a, b) => (b.res || 0) - (a.res || 0))[0];
-          if (bestProg?.url) {
-            try {
-              setLabel("Saving…");
-              const fname = cleanFilename(finalTitle, "", "mp4");
-              const saved = await sendBg({ type: "GRAMI_DOWNLOAD", url: bestProg.url, filename: fname }, 30000);
-              if (saved?.ok) {
-                setLabel((bestProg.res >= 1080 ? "1080p" : bestProg.res >= 720 ? "720p" : "HD") + " ✓", "is-done");
-                toast("Saved MP4 (fast mode — install Local HD Helper for guaranteed 1080p)");
-                return;
-              }
-            } catch (err) {
-              console.warn("[Gramiqo YT] fast progressive failed:", err);
-            }
-          }
-        }
         // TIER A: Probe ALL direct 1080p/4K pairs in PARALLEL (~200ms total!)
         if (typeof mux === "function" && directPairs.length) {
           const probeResults = await Promise.all(
