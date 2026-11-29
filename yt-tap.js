@@ -50,6 +50,15 @@
       this.chunks = [];
       this.length = 0;
     }
+    toUint8() {
+      const out = new Uint8Array(this.length);
+      let o = 0;
+      for (const c of this.chunks) {
+        out.set(c, o);
+        o += c.byteLength;
+      }
+      return out;
+    }
     peek(n) {
       if (this.length < n) return null;
       const out = new Uint8Array(n);
@@ -91,7 +100,8 @@
   let mseTotalBytes = 0;
   let mseVideoTracks = new Map();
   let mseAudioTracks = new Map();
-  const sbMeta = new WeakMap(); // SourceBuffer -> { kind, mime, curTrackKey, q, ftyp, pendingMoof, pendingTiming, webmInitParts }
+  const sbMeta = new WeakMap();
+  const activeSbMetas = new Set(); // Track active SourceBuffer states so we can flush trailing unknown-size WebM Clusters
 
   function resetMseForVideo(vid) {
     if (vid && vid !== mseVid) {
@@ -242,6 +252,41 @@
     return { val, len, isUnknown };
   }
 
+  function writeVint8(size) {
+    const b = new Uint8Array(8);
+    b[0] = 0x01;
+    let v = size;
+    for (let i = 7; i >= 1; i--) {
+      b[i] = v & 0xff;
+      v = Math.floor(v / 256);
+    }
+    return b;
+  }
+
+  function findNextWebmBoundary(u8, startOff) {
+    for (let i = startOff; i <= u8.byteLength - 4; i++) {
+      if (
+        (u8[i] === 0x1f && u8[i + 1] === 0x43 && u8[i + 2] === 0xb6 && u8[i + 3] === 0x75) ||
+        (u8[i] === 0x1a && u8[i + 1] === 0x45 && u8[i + 2] === 0xdf && u8[i + 3] === 0xa3)
+      ) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function normalizeUnknownCluster(rawCluster) {
+    const id = readEbmlVint(rawCluster, 0, true);
+    const sz = id ? readEbmlVint(rawCluster, id.len, false) : null;
+    if (!id || !sz || !sz.isUnknown) return rawCluster;
+    const body = rawCluster.subarray(id.len + sz.len);
+    const out = new Uint8Array(4 + 8 + body.byteLength);
+    out.set([0x1f, 0x43, 0xb6, 0x75], 0);
+    out.set(writeVint8(body.byteLength), 4);
+    out.set(body, 12);
+    return out;
+  }
+
   function parseWebmClusterTimeSec(u8) {
     const id = readEbmlVint(u8, 0, true);
     if (!id || id.val !== 0x1f43b675) return null;
@@ -282,6 +327,8 @@
         if (meta.q.length < 16) break;
         sz = readU32(hdr, 8) * 4294967296 + readU32(hdr, 12);
         hdrLen = 16;
+      } else if (sz === 0) {
+        sz = meta.q.length;
       }
       if (sz < hdrLen || sz > 64 * 1024 * 1024) {
         meta.q.clear();
@@ -335,8 +382,8 @@
     }
   }
 
-  function feedWebmStream(meta, map, chunk) {
-    meta.q.push(chunk);
+  function feedWebmStream(meta, map, chunk, flushTail = false) {
+    if (chunk) meta.q.push(chunk);
     while (meta.q.length >= 12) {
       const hdr = meta.q.peek(Math.min(16, meta.q.length));
       const id = readEbmlVint(hdr, 0, true);
@@ -345,16 +392,38 @@
       if (!sz) break;
       const hdrLen = id.len + sz.len;
 
-      // Segment container header (0x18538067): consume header only and keep inside initParts
+      // Segment container header (0x18538067): consume header only (works for known & unknown size!)
       if (id.val === 0x18538067) {
         meta.webmInitParts.push(meta.q.consume(hdrLen));
         continue;
       }
 
-      if (sz.isUnknown || sz.val > 64 * 1024 * 1024) {
-        meta.q.clear();
-        break;
+      // Unknown-size SABR WebM Cluster (0x1F43B675 + 0x01FFFFFFFFFFFFFF): split cleanly at next Cluster/EBML!
+      if (id.val === 0x1f43b675 && sz.isUnknown) {
+        const full = meta.q.toUint8();
+        const next = findNextWebmBoundary(full, hdrLen + 4);
+        if (next < 0 && !flushTail) break;
+        const takeLen = next >= 0 ? next : full.byteLength;
+        const rawCluster = meta.q.consume(takeLen);
+        const fixed = normalizeUnknownCluster(rawCluster);
+        if (meta.curTrackKey) {
+          const curTrack = map.get(meta.curTrackKey);
+          const st = parseWebmClusterTimeSec(fixed);
+          if (curTrack && st != null) {
+            storeSeg(curTrack, fixed, st, st + (meta.kind === "audio" ? 10.0 : 5.2));
+          }
+        }
+        continue;
       }
+
+      if (sz.isUnknown || sz.val > 64 * 1024 * 1024) {
+        const full = meta.q.toUint8();
+        const next = findNextWebmBoundary(full, 4);
+        if (next > 0) meta.q.consume(next);
+        else break;
+        continue;
+      }
+
       const total = hdrLen + sz.val;
       if (meta.q.length < total) break; // Wait for next appendBuffer chunk!
 
@@ -399,9 +468,18 @@
         if (curTrack) {
           const st = parseWebmClusterTimeSec(elem);
           if (st != null) {
-            storeSeg(curTrack, elem, st, st + 5.2);
+            storeSeg(curTrack, elem, st, st + (meta.kind === "audio" ? 10.0 : 5.2));
           }
         }
+      }
+    }
+  }
+
+  function flushAllOpenWebm() {
+    for (const meta of activeSbMetas) {
+      if (meta.mime.includes("webm") && meta.q.length >= 12) {
+        const map = meta.kind === "video" ? mseVideoTracks : mseAudioTracks;
+        feedWebmStream(meta, map, null, true);
       }
     }
   }
@@ -429,7 +507,7 @@
           const m = String(mimeType || "").toLowerCase();
           const kind = m.startsWith("video/") ? "video" : m.startsWith("audio/") ? "audio" : "";
           if (kind) {
-            sbMeta.set(sb, {
+            const metaObj = {
               kind,
               mime: m,
               curTrackKey: "",
@@ -438,7 +516,10 @@
               pendingMoof: null,
               pendingTiming: null,
               webmInitParts: [],
-            });
+            };
+            sbMeta.set(sb, metaObj);
+            activeSbMetas.add(metaObj);
+            if (activeSbMetas.size > 16) activeSbMetas.delete(activeSbMetas.values().next().value);
           }
         } catch {}
         return sb;
@@ -554,6 +635,7 @@
   }
 
   function assembleMseTrack(tracksMap, startSec, endSec, preferHighRes, minRes = 0) {
+    flushAllOpenWebm();
     const reqStart = Math.max(0, Number(startSec) || 0);
     const reqEnd = Math.max(reqStart + 0.5, Number(endSec) || 0);
     if (!reqEnd) return null;
@@ -617,6 +699,7 @@
 
       while (Date.now() < deadline && hops < 40) {
         if (currentVideoId() !== vid) return null;
+        flushAllOpenWebm();
 
         const vPick = needVideo ? pickBestTrackForRange(mseVideoTracks, reqStart, reqEnd, minVideoRes, true) : null;
         const effVPick =
@@ -684,7 +767,8 @@
           assembleMseTrack(mseVideoTracks, reqStart, reqEnd, true, 0)
         : null;
       const aOut = needAudio ? assembleMseTrack(mseAudioTracks, reqStart, reqEnd, false, 0) : null;
-      if ((needVideo && !vOut) || (needAudio && !aOut)) return null;
+      // Return vBuf even if aOut is null so yt-content.js can pair 1080p video with fallback audio instead of dropping to 360p!
+      if ((needVideo && !vOut) || (!needVideo && needAudio && !aOut)) return null;
       return { vBuf: vOut?.buffer || null, vRes: vOut?.res || 0, aBuf: aOut?.buffer || null };
     } finally {
       try {
@@ -898,7 +982,7 @@
         const needA = msg.needAudio !== false;
         const vOut = needV ? assembleMseTrack(mseVideoTracks, msg.startSec, msg.endSec, true, 720) : null;
         const aOut = needA ? assembleMseTrack(mseAudioTracks, msg.startSec, msg.endSec, false, 0) : null;
-        if ((needV && !vOut) || (needA && !aOut)) {
+        if ((needV && !vOut) || (!needV && needA && !aOut)) {
           window.postMessage({ source: "gramiqo-yt-main", type: "YT_GET_MSE_CLIP_RES", reqId: msg.reqId, data: null }, "*");
           return;
         }

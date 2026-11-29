@@ -1022,19 +1022,27 @@
               const tag = res >= 1080 ? `${res}p` : res >= 720 ? "720p" : "HD";
               setLabel(`${tag} ${pct}%`);
             });
-            if (hdMse?.vBuf && hdMse?.aBuf) {
-              const qTxt = hdMse.vRes >= 1080 ? `${hdMse.vRes}p` : hdMse.vRes >= 720 ? "720p" : "HD";
-              const fname = cleanFilename(finalTitle, `${hdMse.vRes >= 720 ? `-${hdMse.vRes}p` : ""}${clipTag}`, "mp4");
-              setLabel("Muxing…");
-              const buf = await mux(hdMse.vBuf, hdMse.aBuf, {
-                startSec: sSec,
-                endSec: eSec,
-                onProgress: (pct) => setLabel(`Mux ${pct}%`),
-              });
-              triggerBlobDownload(new Blob([buf], { type: "video/mp4" }), fname);
-              setLabel(`${qTxt} ✓`, "is-done");
-              toast(trimmed ? `Saved ${qTxt} trimmed MP4 clip` : `Saved ${qTxt} MP4`);
-              return;
+            if (hdMse?.vBuf) {
+              // Use MSE audio if captured; otherwise pair 1080p MSE video with verified progressive audio (NEVER drop 1080p!)
+              let audioInput = hdMse.aBuf || null;
+              if (!audioInput && progressives[0]?.url) {
+                audioInput = progressives[0].url;
+              }
+              if (audioInput) {
+                const qTxt = hdMse.vRes >= 1080 ? `${hdMse.vRes}p` : hdMse.vRes >= 720 ? "720p" : "HD";
+                const fname = cleanFilename(finalTitle, `${hdMse.vRes >= 720 ? `-${hdMse.vRes}p` : ""}${clipTag}`, "mp4");
+                setLabel("Muxing…");
+                const buf = await mux(hdMse.vBuf, audioInput, {
+                  startSec: sSec,
+                  endSec: eSec,
+                  fetchFn: typeof audioInput === "string" ? bgRangeFetch : undefined,
+                  onProgress: (pct) => setLabel(`Mux ${pct}%`),
+                });
+                triggerBlobDownload(new Blob([buf], { type: "video/mp4" }), fname);
+                setLabel(`${qTxt} ✓`, "is-done");
+                toast(trimmed ? `Saved ${qTxt} trimmed MP4 clip` : `Saved ${qTxt} MP4`);
+                return;
+              }
             }
           } catch (err) {
             console.warn("[Gramiqo YT] HD auto-buffer failed:", err);
