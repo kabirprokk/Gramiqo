@@ -12,13 +12,19 @@ import {
 
 const EASE = [0.22, 1, 0.36, 1];
 
-function isValidIgUrl(raw) {
+function isValidMediaUrl(raw) {
   try {
     const u = new URL(String(raw || "").trim());
     if (u.protocol !== "http:" && u.protocol !== "https:") return false;
     const h = u.hostname.toLowerCase();
-    if (h !== "instagram.com" && !h.endsWith(".instagram.com")) return false;
-    return /\/(p|reel|reels|tv)\/[A-Za-z0-9_-]{5,}/.test(u.pathname) || /\/stories\//.test(u.pathname);
+    if (h === "instagram.com" || h.endsWith(".instagram.com")) {
+      return /\/(p|reel|reels|tv)\/[A-Za-z0-9_-]{5,}/.test(u.pathname) || /\/stories\//.test(u.pathname);
+    }
+    if (h === "youtu.be") return /^\/[A-Za-z0-9_-]{8,15}/.test(u.pathname);
+    if (h === "youtube.com" || h.endsWith(".youtube.com")) {
+      return Boolean(u.searchParams.get("v")) || /^\/shorts\/[A-Za-z0-9_-]{8,15}/.test(u.pathname);
+    }
+    return false;
   } catch {
     return false;
   }
@@ -59,8 +65,8 @@ export function WebDownloader({ standalone = false, initialParams = {} }) {
 
   const resolveLink = async (targetUrl, autoSave = false, customName = "") => {
     const clean = String(targetUrl || "").trim();
-    if (!isValidIgUrl(clean)) {
-      setStatus({ type: "err", text: "Paste an Instagram Reel or Post URL" });
+    if (!isValidMediaUrl(clean)) {
+      setStatus({ type: "err", text: "Paste a public Instagram or YouTube URL" });
       return;
     }
     setLoading(true);
