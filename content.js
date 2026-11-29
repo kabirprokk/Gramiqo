@@ -18,12 +18,15 @@
     downloadBtn: true,
     showMp3: true,
     videoSearch: true,
+    videoScrubber: true,
   };
 
   let settings = { ...DEFAULTS };
   let root = null;
   const activePills = new Map(); // mediaEl -> { el, type, busy }
+  const activeScrubbers = new Map(); // videoEl -> { el, fill, buf, hoverBar, thumb, tip, dragging, ratio, width }
   let rafId = 0;
+  let tickId = 0;
   let dirty = true;
 
   init().catch(() => {});
@@ -87,7 +90,7 @@
     mo.observe(document.documentElement, { childList: true, subtree: true });
 
     setInterval(() => {
-      if (!document.hidden && settings.downloadBtn) {
+      if (!document.hidden && (settings.downloadBtn || settings.videoScrubber)) {
         dirty = true;
         scheduleSync();
       }
@@ -111,6 +114,11 @@
       try { entry.el.remove(); } catch {}
     }
     activePills.clear();
+    for (const [, sc] of activeScrubbers) {
+      try { sc.el.remove(); } catch {}
+    }
+    activeScrubbers.clear();
+    stopScrubberTick();
     dirty = true;
     scheduleSync();
   }
@@ -497,46 +505,248 @@
     }, 2200);
   }
 
+  /* ---------------- Ultra-Minimal Clickable & Draggable Video Time Bar ---------------- */
+
+  function fmtTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return "0:00";
+    const s = Math.floor(sec);
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${rem < 10 ? "0" : ""}${rem}`;
+  }
+
+  function ensureScrubberTick() {
+    if (tickId || !activeScrubbers.size) return;
+    const step = () => {
+      tickId = 0;
+      if (!activeScrubbers.size || document.hidden) return;
+      for (const [videoEl, sc] of activeScrubbers) {
+        if (!videoEl.isConnected || !sc.el.isConnected) continue;
+        const dur = videoEl.duration;
+        if (!Number.isFinite(dur) || dur <= 0) continue;
+        if (!sc.dragging) {
+          const r = Math.max(0, Math.min(1, (videoEl.currentTime || 0) / dur));
+          sc.fill.style.transform = `scaleX(${r})`;
+          sc.thumb.style.left = `${(r * 100).toFixed(3)}%`;
+        }
+        try {
+          if (videoEl.buffered && videoEl.buffered.length) {
+            const end = videoEl.buffered.end(videoEl.buffered.length - 1);
+            const br = Math.max(0, Math.min(1, end / dur));
+            sc.buf.style.transform = `scaleX(${br})`;
+          }
+        } catch {}
+      }
+      tickId = requestAnimationFrame(step);
+    };
+    tickId = requestAnimationFrame(step);
+  }
+
+  function stopScrubberTick() {
+    if (tickId) {
+      cancelAnimationFrame(tickId);
+      tickId = 0;
+    }
+  }
+
+  function createScrubber(videoEl) {
+    const bar = document.createElement("div");
+    bar.className = "gq-scrub";
+    bar.setAttribute("role", "slider");
+    bar.setAttribute("aria-label", "Video timeline");
+
+    const tip = document.createElement("div");
+    tip.className = "gq-scrub-tip";
+    tip.textContent = "0:00 / 0:00";
+
+    const rail = document.createElement("div");
+    rail.className = "gq-scrub-rail";
+
+    const buf = document.createElement("div");
+    buf.className = "gq-scrub-buf";
+
+    const hoverBar = document.createElement("div");
+    hoverBar.className = "gq-scrub-hover";
+
+    const fill = document.createElement("div");
+    fill.className = "gq-scrub-fill";
+
+    const thumb = document.createElement("div");
+    thumb.className = "gq-scrub-thumb";
+
+    rail.append(buf, hoverBar, fill, thumb);
+    bar.append(tip, rail);
+
+    const sc = {
+      el: bar,
+      rail,
+      fill,
+      buf,
+      hoverBar,
+      thumb,
+      tip,
+      dragging: false,
+      wasPlaying: false,
+    };
+
+    const ratioFromClientX = (clientX) => {
+      const r = rail.getBoundingClientRect();
+      if (!r.width) return 0;
+      return Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+    };
+
+    const updateTooltip = (ratio) => {
+      const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0;
+      const curSec = ratio * dur;
+      tip.textContent = dur > 0 ? `${fmtTime(curSec)} / ${fmtTime(dur)}` : fmtTime(curSec);
+      const r = rail.getBoundingClientRect();
+      const tipW = tip.offsetWidth || 72;
+      const px = Math.max(tipW / 2, Math.min(r.width - tipW / 2, ratio * r.width));
+      tip.style.left = `${Math.round(px)}px`;
+    };
+
+    const seekTo = (ratio) => {
+      const dur = videoEl.duration;
+      sc.fill.style.transform = `scaleX(${ratio})`;
+      sc.thumb.style.left = `${(ratio * 100).toFixed(3)}%`;
+      updateTooltip(ratio);
+      if (Number.isFinite(dur) && dur > 0) {
+        try {
+          videoEl.currentTime = ratio * dur;
+        } catch {}
+      }
+    };
+
+    // Swallow clicks so scrubbing NEVER toggles Instagram's play/pause overlay
+    for (const ev of ["click", "dblclick", "mousedown", "touchstart"]) {
+      bar.addEventListener(
+        ev,
+        (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        },
+        true
+      );
+    }
+
+    bar.addEventListener("pointermove", (e) => {
+      const ratio = ratioFromClientX(e.clientX);
+      sc.hoverBar.style.transform = `scaleX(${ratio})`;
+      if (sc.dragging) {
+        e.preventDefault();
+        e.stopPropagation();
+        seekTo(ratio);
+      } else {
+        updateTooltip(ratio);
+      }
+    });
+
+    bar.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      e.preventDefault();
+      e.stopPropagation();
+      sc.dragging = true;
+      sc.wasPlaying = !videoEl.paused;
+      bar.classList.add("is-dragging");
+      try { bar.setPointerCapture(e.pointerId); } catch {}
+      seekTo(ratioFromClientX(e.clientX));
+    });
+
+    const endDrag = (e) => {
+      if (!sc.dragging) return;
+      e.preventDefault();
+      e.stopPropagation();
+      sc.dragging = false;
+      bar.classList.remove("is-dragging");
+      try { bar.releasePointerCapture(e.pointerId); } catch {}
+      if (sc.wasPlaying && videoEl.paused) {
+        try { videoEl.play().catch(() => {}); } catch {}
+      }
+    };
+
+    bar.addEventListener("pointerup", endDrag);
+    bar.addEventListener("pointercancel", endDrag);
+
+    ensureRoot().appendChild(bar);
+    return sc;
+  }
+
   function syncMediaPills() {
-    if (!settings.downloadBtn) {
-      if (activePills.size) rebuildAllPills();
+    if (!settings.downloadBtn && !settings.videoScrubber) {
+      if (activePills.size || activeScrubbers.size) rebuildAllPills();
       return;
     }
 
     ensureRoot();
     const targets = collectTargets();
-    const alive = new Set();
+    const alivePills = new Set();
+    const aliveScrubbers = new Set();
     const isStory = /\/stories\//.test(location.pathname);
 
     for (const { el, type, rect } of targets) {
-      // Target already passed getClippedRect() (genuinely visible on screen).
-      // Anchor cleanly inside its visible top-right corner.
-      const padTop = isStory ? 62 : 12;
-      const padRight = 12;
-      const top = Math.max(12, Math.min(window.innerHeight - 52, rect.top + padTop));
+      // 1. Top-right 1-click MP4 / MP3 download pill
+      if (settings.downloadBtn) {
+        const padTop = isStory ? 62 : 12;
+        const padRight = 12;
+        const top = Math.max(12, Math.min(window.innerHeight - 52, rect.top + padTop));
 
-      alive.add(el);
-      let entry = activePills.get(el);
-      if (!entry || !entry.el.isConnected || entry.type !== type) {
-        if (entry) try { entry.el.remove(); } catch {}
-        const pill = createPill(el, type);
-        entry = { el: pill, type, busy: false };
-        activePills.set(el, entry);
+        alivePills.add(el);
+        let entry = activePills.get(el);
+        if (!entry || !entry.el.isConnected || entry.type !== type) {
+          if (entry) try { entry.el.remove(); } catch {}
+          const pill = createPill(el, type);
+          entry = { el: pill, type, busy: false };
+          activePills.set(el, entry);
+        }
+
+        const pillW = entry.el.offsetWidth || (type === "video" && settings.showMp3 ? 132 : 76);
+        const left = Math.max(rect.left + 10, rect.right - padRight - pillW);
+
+        entry.el.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+        entry.el.classList.add("is-visible");
       }
 
-      const pillW = entry.el.offsetWidth || (type === "video" && settings.showMp3 ? 132 : 76);
-      const left = Math.max(rect.left + 10, rect.right - padRight - pillW);
+      // 2. Bottom hairline clickable & draggable video scrubber (Reels, Feed videos, Explore modals)
+      if (settings.videoScrubber && type === "video" && !isStory && rect.width >= 200) {
+        if (el.duration !== Infinity) {
+          aliveScrubbers.add(el);
+          let sc = activeScrubbers.get(el);
+          if (!sc || !sc.el.isConnected) {
+            if (sc) try { sc.el.remove(); } catch {}
+            sc = createScrubber(el);
+            activeScrubbers.set(el, sc);
+          }
 
-      entry.el.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
-      entry.el.classList.add("is-visible");
+          // Leave clean right clearance (50px) so Instagram's bottom-right mute circle stays untouched
+          const padLeft = 14;
+          const padRight = 50;
+          const barW = Math.max(110, rect.width - padLeft - padRight);
+          const barLeft = rect.left + padLeft;
+          const barTop = Math.min(window.innerHeight - 24, rect.bottom - 22);
+
+          sc.el.style.width = `${Math.round(barW)}px`;
+          sc.el.style.transform = `translate3d(${Math.round(barLeft)}px, ${Math.round(barTop)}px, 0)`;
+          sc.el.classList.add("is-visible");
+        }
+      }
     }
 
     for (const [el, entry] of activePills) {
-      if (!alive.has(el) && !entry.busy) {
+      if (!alivePills.has(el) && !entry.busy) {
         try { entry.el.remove(); } catch {}
         activePills.delete(el);
       }
     }
+
+    for (const [el, sc] of activeScrubbers) {
+      if (!aliveScrubbers.has(el) && !sc.dragging) {
+        try { sc.el.remove(); } catch {}
+        activeScrubbers.delete(el);
+      }
+    }
+
+    if (activeScrubbers.size) ensureScrubberTick();
+    else stopScrubberTick();
   }
 
   /* ---------------- Minimal toast ---------------- */

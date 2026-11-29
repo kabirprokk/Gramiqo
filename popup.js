@@ -1,7 +1,8 @@
-// Gramiqo v2.0 — popup.js
+// Gramiqo v2.3 — popup.js
 const DEFAULTS = {
   downloadBtn: true,
   showMp3: true,
+  videoScrubber: true,
   videoSearch: true,
 };
 

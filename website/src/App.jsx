@@ -17,7 +17,7 @@ import { InteractivePreview } from "./components/InteractivePreview.jsx";
 import { WebDownloader } from "./components/WebDownloader.jsx";
 
 const ZIP_URL = "/gramiqo-extension.zip";
-const ZIP_FILENAME = "Gramiqo-v2.2.0.zip";
+const ZIP_FILENAME = "Gramiqo-v2.3.0.zip";
 const REPO_URL = "https://github.com/kabirprokk/Gramiqo";
 const ISSUE_URL = "https://github.com/kabirprokk/Gramiqo/issues/new";
 const EASE = [0.22, 1, 0.36, 1];
@@ -404,7 +404,7 @@ export default function App() {
               download={ZIP_FILENAME}
               className="text-[14px] font-medium text-[var(--accent)] transition-opacity duration-150 hover:opacity-80"
             >
-              Download Gramiqo v2.2.0 ZIP →
+              Download Gramiqo v2.3.0 ZIP →
             </a>
           </div>
 
@@ -413,7 +413,7 @@ export default function App() {
               <div className="font-mono text-[12px] text-[var(--ink-3)] tabular-nums">01</div>
               <h3 className="mt-2 text-[16px] font-medium text-[var(--ink)]">Download and unzip</h3>
               <p className="mt-2 text-[14px] leading-[1.6] text-[var(--ink-2)]">
-                Download the Gramiqo v2.2.0 ZIP package and extract the folder to your computer.
+                Download the Gramiqo v2.3.0 ZIP package and extract the folder to your computer.
               </p>
             </div>
 
@@ -492,7 +492,7 @@ export default function App() {
           <div className="flex items-center gap-2.5 text-[14px]">
             <BrandMark size={22} />
             <span className="font-medium text-[var(--ink)]">Gramiqo</span>
-            <span className="font-mono text-[12px] text-[var(--ink-3)]">v2.2.0 · MIT</span>
+            <span className="font-mono text-[12px] text-[var(--ink-3)]">v2.3.0 · MIT</span>
           </div>
           <div className="flex items-center gap-6 text-[13px] text-[var(--ink-2)]">
             <a href="/d.html" className="transition-colors duration-150 hover:text-[var(--ink)]">

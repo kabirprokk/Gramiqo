@@ -51,6 +51,19 @@ export function InteractivePreview() {
   const [toast, setToast] = useState("");
   const [query, setQuery] = useState("kyoto");
   const [cardSaved, setCardSaved] = useState({});
+  const [scrubPct, setScrubPct] = useState(0.58);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+
+  const fmtDemoTime = (ratio) => {
+    const s = Math.round(ratio * 28);
+    return `0:${s < 10 ? "0" : ""}${s}`;
+  };
+
+  const updateDemoScrub = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    if (!r.width) return;
+    setScrubPct(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)));
+  };
 
   const showToast = (msg) => {
     setToast(msg);
@@ -257,8 +270,49 @@ export function InteractivePreview() {
                       Kyoto courtyard light · Original audio
                     </p>
                     <div className="mt-3 flex items-center gap-2.5">
-                      <div className="h-[2px] flex-1 overflow-hidden rounded-full bg-[#efe9de]/25">
-                        <div className="h-full w-3/5 bg-[#efe9de]" />
+                      <div
+                        role="slider"
+                        aria-label="Interactive reel timeline"
+                        aria-valuemin={0}
+                        aria-valuemax={28}
+                        aria-valuenow={Math.round(scrubPct * 28)}
+                        onPointerDown={(e) => {
+                          setIsScrubbing(true);
+                          e.currentTarget.setPointerCapture?.(e.pointerId);
+                          updateDemoScrub(e);
+                        }}
+                        onPointerMove={(e) => {
+                          if (isScrubbing) updateDemoScrub(e);
+                        }}
+                        onPointerUp={(e) => {
+                          setIsScrubbing(false);
+                          e.currentTarget.releasePointerCapture?.(e.pointerId);
+                        }}
+                        className="group/scrub relative flex h-5 flex-1 cursor-pointer items-center touch-none select-none"
+                      >
+                        <div
+                          className="pointer-events-none absolute -top-6 -translate-x-1/2 rounded-[5px] border border-[#efe9de]/14 bg-[#12110f]/90 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#efe9de] tabular-nums opacity-0 transition-opacity duration-150 group-hover/scrub:opacity-100"
+                          style={{
+                            left: `${Math.max(14, Math.min(86, scrubPct * 100))}%`,
+                            opacity: isScrubbing ? 1 : undefined,
+                          }}
+                        >
+                          {fmtDemoTime(scrubPct)} / 0:28
+                        </div>
+                        <div className="relative h-[2.5px] w-full rounded-full bg-[#efe9de]/25 transition-all duration-150 group-hover/scrub:h-[4.5px]">
+                          <div
+                            className="h-full rounded-full bg-[#efe9de]"
+                            style={{ width: `${(scrubPct * 100).toFixed(1)}%` }}
+                          />
+                          <div
+                            className={`absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform duration-150 ${
+                              isScrubbing
+                                ? "scale-110 bg-[#ff4d1c]"
+                                : "scale-0 bg-white group-hover/scrub:scale-95"
+                            }`}
+                            style={{ left: `${(scrubPct * 100).toFixed(1)}%` }}
+                          />
+                        </div>
                       </div>
                       <Volume2 className="h-3.5 w-3.5 text-[#efe9de]/80" strokeWidth={1.5} />
                     </div>

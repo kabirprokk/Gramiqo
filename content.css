@@ -152,3 +152,136 @@
   opacity: 1 !important;
   transform: translateX(-50%) translateY(0) !important;
 }
+
+/* ---------------- Ultra-Minimal Clickable & Draggable Video Time Bar ---------------- */
+
+.gq-scrub {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  height: 22px !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  padding-bottom: 6px !important;
+  box-sizing: border-box !important;
+  pointer-events: auto !important;
+  cursor: pointer !important;
+  touch-action: none !important;
+  user-select: none !important;
+  opacity: 0 !important;
+  transition: opacity 0.18s ease !important;
+  will-change: transform !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif !important;
+}
+
+.gq-scrub.is-visible {
+  opacity: 1 !important;
+}
+
+.gq-scrub-rail {
+  position: relative !important;
+  width: 100% !important;
+  height: 2.5px !important;
+  border-radius: 999px !important;
+  background: rgba(239, 233, 222, 0.26) !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45) !important;
+  transition: height 140ms cubic-bezier(0.22, 1, 0.36, 1), background 140ms ease !important;
+}
+
+.gq-scrub:hover .gq-scrub-rail,
+.gq-scrub.is-dragging .gq-scrub-rail {
+  height: 5px !important;
+  background: rgba(239, 233, 222, 0.3) !important;
+}
+
+.gq-scrub-buf,
+.gq-scrub-hover,
+.gq-scrub-fill {
+  position: absolute !important;
+  inset: 0 !important;
+  border-radius: 999px !important;
+  transform-origin: left center !important;
+  transform: scaleX(0) !important;
+  pointer-events: none !important;
+}
+
+.gq-scrub-buf {
+  background: rgba(239, 233, 222, 0.2) !important;
+}
+
+.gq-scrub-hover {
+  background: rgba(255, 255, 255, 0.28) !important;
+  opacity: 0 !important;
+  transition: opacity 120ms ease !important;
+}
+
+.gq-scrub:hover .gq-scrub-hover {
+  opacity: 1 !important;
+}
+
+.gq-scrub.is-dragging .gq-scrub-hover {
+  opacity: 0 !important;
+}
+
+.gq-scrub-fill {
+  background: #EFE9DE !important;
+  will-change: transform !important;
+}
+
+.gq-scrub.is-dragging .gq-scrub-fill {
+  background: #FFFFFF !important;
+}
+
+.gq-scrub-thumb {
+  position: absolute !important;
+  top: 50% !important;
+  left: 0% !important;
+  width: 11px !important;
+  height: 11px !important;
+  border-radius: 50% !important;
+  background: #FFFFFF !important;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.55) !important;
+  transform: translate(-50%, -50%) scale(0) !important;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background 140ms ease !important;
+  pointer-events: none !important;
+}
+
+.gq-scrub:hover .gq-scrub-thumb {
+  transform: translate(-50%, -50%) scale(0.92) !important;
+}
+
+.gq-scrub.is-dragging .gq-scrub-thumb {
+  transform: translate(-50%, -50%) scale(1.12) !important;
+  background: #FF4D1C !important;
+}
+
+/* Floating minimal time pill on hover/drag */
+.gq-scrub-tip {
+  position: absolute !important;
+  bottom: 20px !important;
+  left: 0 !important;
+  transform: translateX(-50%) translateY(4px) !important;
+  padding: 3px 8px !important;
+  border-radius: 6px !important;
+  background: rgba(17, 17, 16, 0.88) !important;
+  backdrop-filter: blur(10px) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.36) !important;
+  color: #EFE9DE !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  font-variant-numeric: tabular-nums !important;
+  line-height: 1.2 !important;
+  white-space: nowrap !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+  transition: opacity 130ms ease, transform 130ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.gq-scrub:hover .gq-scrub-tip,
+.gq-scrub.is-dragging .gq-scrub-tip {
+  opacity: 1 !important;
+  transform: translateX(-50%) translateY(0) !important;
+}
