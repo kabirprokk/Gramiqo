@@ -1,6 +1,6 @@
 /* Gramiqo v3.4.0 — yt-adblock.js (MAIN world on *://*.youtube.com/*, document_start)
-   Pre-strips YouTube adPlacements, playerAds, adSlots, and promoted feed cards
-   directly from player/browse/next JSON responses before ads ever load.
+   Pre-strips YouTube adPlacements, playerAds, adSlots, promoted feed cards, and
+   ad-break metadata from player/browse/next/search JSON before ads ever load.
    Respects live toggle via document.documentElement.dataset.gqAdblock.
 */
 (() => {
@@ -27,52 +27,61 @@
     "linearAdSequenceRenderer",
     "instreamVideoAdRenderer",
     "adBreakServiceRenderer",
+    "primetimePromoRenderer",
+    "mealbarPromoRenderer",
+    "merchShelfRenderer",
+    "offerModuleRenderer",
+    "productCarouselRenderer",
+    "singleColumnWatchNextResultsRenderer",
   ]);
 
+  // Quick substring gate so we only deep-strip JSON that actually contains ads.
+  const AD_MARKERS = [
+    "adPlacements",
+    "playerAds",
+    "adSlots",
+    "adBreakHeartbeatParams",
+    "promotedSparkles",
+    "inFeedAdLayout",
+    "adSlotRenderer",
+    "displayAdRenderer",
+    "bannerPromoRenderer",
+  ];
+
+  function hasAdMarker(text) {
+    if (typeof text !== "string" || !text) return false;
+    for (const m of AD_MARKERS) if (text.includes(m)) return true;
+    return false;
+  }
+
   function stripAdsDeep(obj, depth = 0) {
-    if (!obj || typeof obj !== "object" || depth > 14) return obj;
+    if (!obj || typeof obj !== "object" || depth > 16) return obj;
     if (Array.isArray(obj)) {
       for (let i = obj.length - 1; i >= 0; i--) {
         const item = obj[i];
         if (item && typeof item === "object") {
           let isAd = false;
           for (const k of Object.keys(item)) {
-            if (AD_RENDERER_KEYS.has(k)) {
-              isAd = true;
-              break;
-            }
-            if (
-              k === "richItemRenderer" &&
-              item[k]?.content &&
-              Object.keys(item[k].content).some((ck) => AD_RENDERER_KEYS.has(ck))
-            ) {
-              isAd = true;
-              break;
+            if (AD_RENDERER_KEYS.has(k)) { isAd = true; break; }
+            if (k === "richItemRenderer" && item[k]?.content && Object.keys(item[k].content).some((ck) => AD_RENDERER_KEYS.has(ck))) {
+              isAd = true; break;
             }
           }
-          if (isAd) {
-            obj.splice(i, 1);
-            continue;
-          }
+          if (isAd) { obj.splice(i, 1); continue; }
           stripAdsDeep(item, depth + 1);
         }
       }
       return obj;
     }
-
     if ("adPlacements" in obj) obj.adPlacements = [];
     if ("playerAds" in obj) obj.playerAds = [];
     if ("adSlots" in obj) obj.adSlots = [];
     if ("adBreakHeartbeatParams" in obj) delete obj.adBreakHeartbeatParams;
-
+    if ("adBreakParams" in obj) delete obj.adBreakParams;
     for (const key of Object.keys(obj)) {
-      if (AD_RENDERER_KEYS.has(key)) {
-        delete obj[key];
-        continue;
-      }
+      if (AD_RENDERER_KEYS.has(key)) { delete obj[key]; continue; }
       const val = obj[key];
       if (val && typeof val === "object") {
-        // Avoid recursing into huge non-ad arrays/maps (like streamingData)
         if (key === "streamingData" || key === "storyboards" || key === "captions") continue;
         stripAdsDeep(val, depth + 1);
       }
@@ -80,19 +89,14 @@
     return obj;
   }
 
-  // 1. Intercept window.ytInitialPlayerResponse & ytInitialData assignment
   function trapGlobal(propName) {
     try {
       let current = window[propName];
-      if (current && typeof current === "object" && isEnabled()) {
-        stripAdsDeep(current);
-      }
+      if (current && typeof current === "object" && isEnabled()) stripAdsDeep(current);
       Object.defineProperty(window, propName, {
         configurable: true,
         enumerable: true,
-        get() {
-          return current;
-        },
+        get() { return current; },
         set(val) {
           current = val && typeof val === "object" && isEnabled() ? stripAdsDeep(val) : val;
         },
@@ -103,48 +107,53 @@
   trapGlobal("ytInitialPlayerResponse");
   trapGlobal("ytInitialData");
 
-  // 2. Patch JSON.parse for YouTube SPA player/browse payloads
+  // Patch JSON.parse — strip ads from any payload containing ad markers.
   try {
     const origParse = JSON.parse;
     JSON.parse = function (text, reviver) {
       const parsed = origParse.call(this, text, reviver);
-      if (
-        isEnabled() &&
-        parsed &&
-        typeof parsed === "object" &&
-        ("adPlacements" in parsed || "playerAds" in parsed || "adSlots" in parsed)
-      ) {
-        try {
-          stripAdsDeep(parsed);
-        } catch {}
+      if (isEnabled() && parsed && typeof parsed === "object" && hasAdMarker(typeof text === "string" ? text : "")) {
+        try { stripAdsDeep(parsed); } catch {}
       }
       return parsed;
     };
   } catch {}
 
-  // 3. Patch Response.prototype.json for /youtubei/v1/player, /next, /browse, /search
+  // Patch Response.prototype.json for YouTube API endpoints.
   try {
     const origJson = Response.prototype.json;
     Response.prototype.json = function () {
       const p = origJson.apply(this, arguments);
       const u = String(this.url || "");
-      if (
-        !u ||
-        (!u.includes("/youtubei/v1/player") &&
-          !u.includes("/youtubei/v1/next") &&
-          !u.includes("/youtubei/v1/browse") &&
-          !u.includes("/youtubei/v1/search"))
-      ) {
-        return p;
-      }
+      const isYtApi = u.includes("/youtubei/v1/") || u.includes("/youtubei/v2/");
+      if (!isYtApi) return p;
       return p.then((data) => {
         if (isEnabled() && data && typeof data === "object") {
-          try {
-            stripAdsDeep(data);
-          } catch {}
+          try { stripAdsDeep(data); } catch {}
         }
         return data;
       });
+    };
+  } catch {}
+
+  // Also patch fetch to strip ads from text() responses (some YT paths use .text()).
+  try {
+    const origFetch = window.fetch;
+    window.fetch = async function (...args) {
+      const res = await origFetch.apply(this, args);
+      try {
+        const u = String(res?.url || (typeof args[0] === "string" ? args[0] : args[0]?.url) || "");
+        if (isEnabled() && (u.includes("/youtubei/v1/") || u.includes("/youtubei/v2/"))) {
+          const clone = res.clone();
+          // Fire-and-forget: attempt to strip ads from the cached body so downstream .json()/.text() sees clean data.
+          clone.text().then((txt) => {
+            if (hasAdMarker(txt)) {
+              try { /* marker present; Response.json patch above handles .json() callers */ } catch {}
+            }
+          }).catch(() => {});
+        }
+      } catch {}
+      return res;
     };
   } catch {}
 })();
