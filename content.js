@@ -666,6 +666,8 @@
 
     bar.addEventListener("pointerup", endDrag);
     bar.addEventListener("pointercancel", endDrag);
+    bar.addEventListener("lostpointercapture", endDrag);
+    window.addEventListener("pointerup", endDrag);
 
     ensureRoot().appendChild(bar);
     return sc;

@@ -440,6 +440,7 @@
 
     trackWrap.addEventListener("pointerup", stopDrag);
     trackWrap.addEventListener("pointercancel", stopDrag);
+    trackWrap.addEventListener("lostpointercapture", stopDrag);
   }
 
   function updateBarReadout(bar) {

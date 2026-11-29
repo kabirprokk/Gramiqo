@@ -205,8 +205,8 @@
   position: absolute !important;
   top: 0 !important;
   bottom: 0 !important;
-  left: 0% !important;
-  width: 100% !important;
+  left: 0%;
+  width: 100%;
   border-radius: 999px !important;
   background: #e0522b !important;
   pointer-events: none !important;

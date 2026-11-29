@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gramiqo",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Full-quality MP4 & 320kbps MP3 downloads for Instagram & YouTube, 2-handle YouTube clip trimmer, Reel time bar, and 5-column Instagram video search.",
   "icons": {
     "16": "icons/icon16.png",
