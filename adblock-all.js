@@ -1,4 +1,4 @@
-/* Gramiqo v3.4.0 — adblock-all.js (ISOLATED world on <all_urls>, document_start)
+/* Gramiqo v3.4.1 — adblock-all.js (ISOLATED world on <all_urls>, document_start)
    1. Syncs adblockEnabled setting to documentElement.dataset.gqAdblock
    2. YouTube instant ad-skip safety net (mutes + skips any residual .ad-showing in < 50ms)
    3. Instagram Sponsored post cleanup

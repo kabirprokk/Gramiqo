@@ -1,4 +1,4 @@
-/* Gramiqo v3.4.0 — icons.js
+/* Gramiqo v3.4.1 — icons.js
    Crisp inline SVG icon set (CSP-safe, zero network requests). */
 window.GramiqoIcons = (() => {
   "use strict";

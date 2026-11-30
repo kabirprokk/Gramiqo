@@ -1,4 +1,4 @@
-// Gramiqo v3.4.0 — popup.js
+// Gramiqo v3.4.1 — popup.js
 const DEFAULTS = {
   adblockEnabled: true,
   downloadBtn: true,

@@ -24,7 +24,7 @@ import { InteractivePreview } from "./components/InteractivePreview.jsx";
 import { WebDownloader } from "./components/WebDownloader.jsx";
 import { DownloadChoiceModal } from "./components/DownloadChoiceModal.jsx";
 
-const APP_VERSION = typeof __GRAMIQO_VERSION__ !== "undefined" ? __GRAMIQO_VERSION__ : "3.4.0";
+const APP_VERSION = typeof __GRAMIQO_VERSION__ !== "undefined" ? __GRAMIQO_VERSION__ : "3.4.1";
 const ZIP_URL = `/gramiqo-extension.zip?v=${APP_VERSION}`;
 const ZIP_FILENAME = `Gramiqo-v${APP_VERSION}.zip`;
 const REPO_URL = "https://github.com/kabirprokk/Gramiqo";

@@ -145,9 +145,9 @@ function buildZipBuffer(files) {
 
 function readManifestVersion() {
   try {
-    return JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8")).version || "3.4.0";
+    return JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8")).version || "3.4.1";
   } catch {
-    return "3.4.0";
+    return "3.4.1";
   }
 }
 

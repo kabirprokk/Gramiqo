@@ -1,4 +1,4 @@
-/* Gramiqo v3.4.0 — yt-content.js
+/* Gramiqo v3.4.1 — yt-content.js
    Clean, minimal YouTube Full-Quality MP4 + 320kbps MP3 Downloader with
    a tactile 2-handle draggable trim bar (choose any exact segment to download).
    Works on both YouTube Watch pages (/watch?v=...) and YouTube Shorts (/shorts/...).
