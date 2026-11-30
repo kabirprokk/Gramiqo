@@ -24,7 +24,7 @@ import { InteractivePreview } from "./components/InteractivePreview.jsx";
 import { WebDownloader } from "./components/WebDownloader.jsx";
 import { DownloadChoiceModal } from "./components/DownloadChoiceModal.jsx";
 
-const APP_VERSION = typeof __GRAMIQO_VERSION__ !== "undefined" ? __GRAMIQO_VERSION__ : "3.4.3";
+const APP_VERSION = typeof __GRAMIQO_VERSION__ !== "undefined" ? __GRAMIQO_VERSION__ : "3.4.4";
 const ZIP_URL = `/gramiqo-extension.zip?v=${APP_VERSION}`;
 const ZIP_FILENAME = `Gramiqo-v${APP_VERSION}.zip`;
 const REPO_URL = "https://github.com/kabirprokk/Gramiqo";
@@ -38,6 +38,7 @@ const FAQS = [
   { q: "Data / account?", a: "None. Everything runs locally. No tracking, no login." },
   { q: "Browsers?", a: "Chrome, Edge, Brave, Arc, Opera — any Chromium MV3 browser." },
   { q: "Works offline?", a: "Yes. The helper is optional; the in-browser engine works anywhere." },
+  { q: "How do updates work?", a: "The extension checks for new versions and shows an UP badge. For a Load unpacked install, download the new ZIP, replace the folder, and click Reload in chrome://extensions." },
 ];
 
 const FEATURES = [

@@ -23,6 +23,8 @@
   let busy = false;
   let tickId = 0;
   let shortsTrimOpen = false;
+  let shortsPositionRaf = 0;
+  let shortsPositionUntil = 0;
 
   const pendingResolves = new Map();
 
@@ -72,8 +74,8 @@
       resetForNewVideo();
       setTimeout(syncUi, 200);
     });
-    window.addEventListener("resize", () => syncShortsPos(), { passive: true });
-    window.addEventListener("scroll", () => syncShortsPos(), { passive: true, capture: true });
+    window.addEventListener("resize", () => scheduleShortsPos(500), { passive: true });
+    window.addEventListener("scroll", () => scheduleShortsPos(500), { passive: true, capture: true });
 
     setInterval(() => {
       if (!document.hidden && settings.ytEnabled) syncUi();
@@ -254,15 +256,22 @@
     const root = document.getElementById("gq-yt-shorts-root");
     if (!root || !root.isConnected) return;
     const videoEl = getActiveVideo();
-    if (!videoEl) return;
+    if (!videoEl) {
+      root.style.visibility = "hidden";
+      return;
+    }
     const r = videoEl.getBoundingClientRect();
+    const visibleHeight = Math.max(0, Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top));
+    root.style.visibility = visibleHeight >= Math.min(100, r.height * 0.2) ? "visible" : "hidden";
+    if (root.style.visibility === "hidden") return;
     const pill = root.querySelector(".gq-yt-pill");
     const dock = root.querySelector(".is-shorts-dock");
 
     if (pill) {
       const pw = pill.offsetWidth || 184;
       const left = Math.max(r.left + 10, r.right - 12 - pw);
-      const top = Math.max(12, r.top + 14);
+      const top = r.top + 14;
+      pill.style.visibility = top >= 0 && top + pill.offsetHeight <= window.innerHeight ? "visible" : "hidden";
       pill.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
     }
     if (dock) {
@@ -272,6 +281,20 @@
       dock.style.width = `${Math.round(w)}px`;
       dock.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
     }
+  }
+
+  function scheduleShortsPos(followMs = 0) {
+    shortsPositionUntil = Math.max(shortsPositionUntil, performance.now() + followMs);
+    if (shortsPositionRaf) return;
+    const step = () => {
+      shortsPositionRaf = 0;
+      syncShortsPos();
+      if (!document.hidden && performance.now() < shortsPositionUntil &&
+          document.getElementById("gq-yt-shorts-root")) {
+        shortsPositionRaf = requestAnimationFrame(step);
+      }
+    };
+    shortsPositionRaf = requestAnimationFrame(step);
   }
 
   /* ---------------- Build Minimal 2-Handle Draggable Trimmer Bar ---------------- */

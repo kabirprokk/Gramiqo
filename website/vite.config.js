@@ -10,6 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const MANIFEST_PATH = path.join(REPO_ROOT, "manifest.json");
 const PUBLIC_ZIP_PATH = path.join(__dirname, "public", "gramiqo-extension.zip");
+const PUBLIC_VERSION_PATH = path.join(__dirname, "public", "version.json");
 
 const EXT_ITEMS = [
   "manifest.json",
@@ -153,11 +154,13 @@ function readManifestVersion() {
 
 function syncExtensionZip() {
   if (!fs.existsSync(MANIFEST_PATH)) return;
+  const version = readManifestVersion();
   const files = collectFiles(REPO_ROOT, EXT_ITEMS);
   if (!files.length) return;
   const zipBuf = buildZipBuffer(files);
   fs.mkdirSync(path.dirname(PUBLIC_ZIP_PATH), { recursive: true });
   fs.writeFileSync(PUBLIC_ZIP_PATH, zipBuf);
+  fs.writeFileSync(PUBLIC_VERSION_PATH, JSON.stringify({ version }) + "\n");
 }
 
 function gramiqoAutoSyncPlugin() {
@@ -182,6 +185,7 @@ function gramiqoAutoSyncPlugin() {
 }
 
 export default defineConfig(() => {
+  syncExtensionZip();
   const version = readManifestVersion();
   return {
     plugins: [react(), tailwindcss(), gramiqoAutoSyncPlugin()],

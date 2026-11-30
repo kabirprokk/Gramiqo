@@ -188,6 +188,20 @@ h1 {
   font-weight: 500;
 }
 
+.update-row {
+  display: grid;
+  gap: 7px;
+  margin: 12px 2px;
+  padding: 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.update-row .btn { width: 100%; }
+.update-row small { color: var(--muted); line-height: 1.4; }
+
 .dot {
   width: 6px;
   height: 6px;

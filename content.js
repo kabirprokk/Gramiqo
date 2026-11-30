@@ -30,6 +30,8 @@
   let rafId = 0;
   let tickId = 0;
   let dirty = true;
+  let positionUntil = 0;
+  let repositionOverlays = () => {};
 
   init().catch(() => {});
 
@@ -77,53 +79,73 @@
     let posRaf = 0;
     let scrollSyncTimer = 0;
 
-    // Cheap reposition: follow the media element's real viewport box every frame.
-    // NEVER re-run target detection on scroll — that made pills jump between
-    // preloaded reels and made scrolling worse.
+    // Follow selected media through scroll-snap animations without re-picking it.
     const positionOverlays = () => {
       try {
         for (const [mediaEl, entry] of activePills) {
-          if (!mediaEl.isConnected || !entry.el.isConnected) continue;
+          if (!mediaEl.isConnected || !entry.el.isConnected) {
+            entry.el.classList.remove("is-visible");
+            continue;
+          }
+          const visible = getClippedRect(mediaEl);
           const rect = mediaEl.getBoundingClientRect();
-          if (!rect.width || !rect.height) continue;
           const pillW = entry.el.offsetWidth || 120;
           const top = rect.top + (entry.topOffset ?? 12);
           const left = Math.max(rect.left + 10, rect.right - (entry.rightOffset ?? 12) - pillW);
+          const fits = visible && left >= visible.left && left + pillW <= visible.right &&
+            top >= visible.top && top + entry.el.offsetHeight <= visible.bottom;
+          entry.el.classList.toggle("is-visible", Boolean(fits));
+          if (!fits) continue;
           entry.el.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
         }
         for (const [mediaEl, sc] of activeScrubbers) {
-          if (!mediaEl.isConnected || !sc.el.isConnected) continue;
-          const rect = mediaEl.getBoundingClientRect();
-          if (!rect.width || !rect.height) continue;
-          const barW = Math.max(110, rect.width - 64);
+          if (!mediaEl.isConnected || !sc.el.isConnected) {
+            sc.el.classList.remove("is-visible");
+            continue;
+          }
+          const visible = getClippedRect(mediaEl);
+          const barW = visible ? Math.max(110, visible.width - 64) : 0;
+          const left = visible ? visible.left + 14 : 0;
+          const top = visible ? visible.bottom - 22 : 0;
+          const fits = visible && left + barW <= visible.right &&
+            top >= visible.top && top + sc.el.offsetHeight <= visible.bottom;
+          sc.el.classList.toggle("is-visible", Boolean(fits));
+          if (!fits) continue;
           sc.el.style.width = `${Math.round(barW)}px`;
-          sc.el.style.transform = `translate3d(${Math.round(rect.left + 14)}px, ${Math.round(rect.bottom - 22)}px, 0)`;
+          sc.el.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
         }
       } catch {}
     };
 
-    const schedulePosition = () => {
+    const schedulePosition = (followMs = 0) => {
+      positionUntil = Math.max(positionUntil, performance.now() + followMs);
       if (posRaf) return;
-      posRaf = requestAnimationFrame(() => {
+      const step = () => {
         posRaf = 0;
         positionOverlays();
-      });
+        if (!document.hidden && performance.now() < positionUntil &&
+            (activePills.size || activeScrubbers.size)) {
+          posRaf = requestAnimationFrame(step);
+        }
+      };
+      posRaf = requestAnimationFrame(step);
     };
+    repositionOverlays = schedulePosition;
 
     window.addEventListener(
       "scroll",
       () => {
-        schedulePosition();
+        schedulePosition(500);
         // Re-pick the active reel only after scrolling settles.
         clearTimeout(scrollSyncTimer);
         scrollSyncTimer = setTimeout(() => {
           dirty = true;
           scheduleSync();
-        }, 160);
+        }, 100);
       },
       { passive: true, capture: true }
     );
-    window.addEventListener("resize", () => { markDirty(); schedulePosition(); }, { passive: true });
+    window.addEventListener("resize", () => { markDirty(); schedulePosition(500); }, { passive: true });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) markDirty();
     });
@@ -179,6 +201,7 @@
       dirty = false;
       try {
         syncMediaPills();
+        repositionOverlays(250);
       } catch {}
     });
   }
@@ -847,11 +870,10 @@
         // pill stays glued to the same reel during scroll.
         const raw = el.getBoundingClientRect();
         const pillW = entry.el.offsetWidth || (type === "video" && settings.showMp3 ? 132 : 76);
-        const top = (raw.top || rect.top) + padTop;
+        const top = raw.top + padTop;
         const left = Math.max((raw.left ?? rect.left) + 10, (raw.right ?? rect.right) - padRight - pillW);
 
         entry.el.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
-        entry.el.classList.add("is-visible");
       }
 
       // 2. Bottom hairline clickable & draggable video scrubber (Reels, Feed videos, Explore modals)
@@ -865,9 +887,8 @@
             activeScrubbers.set(el, sc);
           }
 
-          // Follow the reel's real box; no viewport clamp so it never drifts
-          // away from the video while scrolling. 50px right clearance keeps
-          // Instagram's bottom-right mute circle untouched.
+          // Start at the media edge; the follower keeps the bar inside the
+          // visible video and clears Instagram's bottom-right mute control.
           const raw = el.getBoundingClientRect();
           const barW = Math.max(110, (raw.width || rect.width) - 64);
           const barLeft = (raw.left ?? rect.left) + 14;
@@ -875,7 +896,6 @@
 
           sc.el.style.width = `${Math.round(barW)}px`;
           sc.el.style.transform = `translate3d(${Math.round(barLeft)}px, ${Math.round(barTop)}px, 0)`;
-          sc.el.classList.add("is-visible");
         }
       }
     }

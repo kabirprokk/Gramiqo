@@ -1,4 +1,4 @@
-# Gramiqo v3.4.3
+# Gramiqo v3.4.4
 
 A Manifest V3 browser extension for desktop `instagram.com` and `youtube.com`.
 
@@ -26,6 +26,19 @@ and always true 1080p (details below).
 4. Open or refresh `instagram.com` / `youtube.com`.
 
 Requires Chrome **111+** (`world: "MAIN"` content scripts).
+
+### Updates
+
+The extension checks `gramiqo.vercel.app/version.json` every six hours and when
+you open the popup. If a newer version is available, an **UP** badge appears
+and the popup offers the current ZIP. Extract it over the same extension folder,
+then click **Reload** on `chrome://extensions`. The website build generates the
+ZIP and version file from the current source and `manifest.json` version.
+
+Chrome does not silently install updates for extensions loaded with **Load
+unpacked**. Automatic installation is available only through a supported
+extension host (normally the Chrome Web Store, or enterprise managed hosting).
+Increase `manifest.json`'s version for every release.
 
 ---
 
@@ -100,7 +113,7 @@ no `shell=True`, job IDs are random tokens, and temp files are deleted automatic
 ## Project layout
 
 ```
-manifest.json          MV3 manifest (v3.4.3, min Chrome 111)
+manifest.json          MV3 manifest (v3.4.4, min Chrome 111)
 background.js          Helper bridge, webRequest capture, verified downloads, byte relay
 download-core.js       Helper-first resolver + in-browser 1080p DASH mux + 320k MP3
 content.js / .css      Viewport-tracked MP4 | MP3 pill + draggable Reel time bar

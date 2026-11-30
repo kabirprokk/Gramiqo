@@ -41,6 +41,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   paintHelperStatus();
+  paintUpdateStatus();
 
   const installBtn = document.getElementById("gqInstallHelper");
   if (installBtn) {
@@ -67,6 +68,28 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   }
 });
+
+function paintUpdateStatus() {
+  try {
+    chrome.runtime.sendMessage({ type: "GRAMI_CHECK_UPDATE" }, (res) => {
+      if (chrome.runtime.lastError || !res?.ok || !res.version) return;
+      const row = document.getElementById("gqUpdateRow");
+      const label = document.getElementById("gqUpdateText");
+      const button = document.getElementById("gqGetUpdate");
+      if (!row || !label || !button) return;
+      label.textContent = `Gramiqo v${res.version} is ready`;
+      button.addEventListener("click", () => {
+        chrome.downloads.download({
+          url: `https://gramiqo.vercel.app/gramiqo-extension.zip?v=${encodeURIComponent(res.version)}`,
+          filename: `Gramiqo-v${res.version}.zip`,
+          saveAs: true,
+          conflictAction: "uniquify",
+        });
+      });
+      row.style.display = "grid";
+    });
+  } catch {}
+}
 
 function paintHelperStatus() {
   const dot = document.getElementById("gqHelperDot");

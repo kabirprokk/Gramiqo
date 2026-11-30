@@ -19,6 +19,47 @@ const ytMediaByTab = new Map(); // tabId -> [{ url, at, itag, res, kind, mime, b
 const HELPER_BASE = "http://127.0.0.1:8765";
 const HELPER_HEALTH_TTL_MS = 20 * 1000;
 const helperHealth = { at: 0, value: null };
+const UPDATE_URL = "https://gramiqo.vercel.app/version.json";
+const UPDATE_ALARM = "gramiqo-check-update";
+
+function newerVersion(latest, current) {
+  if (!/^\d+(?:\.\d+){1,3}$/.test(latest)) return false;
+  const a = latest.split(".").map(Number);
+  const b = current.split(".").map(Number);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return false;
+}
+
+async function checkForUpdate() {
+  try {
+    const res = await fetch(`${UPDATE_URL}?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const current = chrome.runtime.getManifest().version;
+    const version = String(data?.version || "");
+    if (!/^\d+(?:\.\d+){1,3}$/.test(version)) throw new Error("bad-version");
+    const availableVersion = newerVersion(version, current) ? version : "";
+    await chrome.storage.local.set({ availableVersion });
+    await chrome.action.setBadgeText({ text: availableVersion ? "UP" : "" });
+    if (availableVersion) await chrome.action.setBadgeBackgroundColor({ color: "#C83E18" });
+    return { ok: true, version: availableVersion };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+try {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === UPDATE_ALARM) checkForUpdate();
+  });
+  chrome.alarms.get(UPDATE_ALARM).then((alarm) => {
+    if (!alarm) chrome.alarms.create(UPDATE_ALARM, { periodInMinutes: 360 });
+  });
+  chrome.runtime.onInstalled.addListener(() => checkForUpdate());
+  chrome.runtime.onStartup.addListener(() => checkForUpdate());
+} catch {}
 
 
 // YouTube itag quality & codec map
@@ -151,6 +192,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "GRAMI_PING") {
     sendResponse({ ok: true, ver: chrome.runtime.getManifest?.()?.version || "3.4.3" });
     return false;
+  }
+
+  if (msg.type === "GRAMI_CHECK_UPDATE") {
+    checkForUpdate().then(sendResponse);
+    return true;
   }
 
   if (msg.type === "GRAMI_YT_RESOLVE") {

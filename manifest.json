@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gramiqo",
-  "version": "3.4.3",
+  "version": "3.4.4",
   "minimum_chrome_version": "111",
   "description": "1080p MP4 & 320k MP3 for Instagram & YouTube. Clip trimmer, Reel time bar, search, ad blocker.",
   "icons": {
@@ -93,7 +93,8 @@
     "activeTab",
     "cookies",
     "webRequest",
-    "declarativeNetRequest"
+    "declarativeNetRequest",
+    "alarms"
   ],
   "host_permissions": [
     "*://*.instagram.com/*",
@@ -103,6 +104,7 @@
     "*://*.youtube.com/*",
     "*://*.googlevideo.com/*",
     "http://127.0.0.1/*",
-    "http://localhost/*"
+    "http://localhost/*",
+    "https://gramiqo.vercel.app/*"
   ]
 }
