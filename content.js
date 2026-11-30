@@ -26,6 +26,7 @@
   const activePills = new Map(); // mediaEl -> { el, type, busy }
   const activeScrubbers = new Map(); // videoEl -> { el, fill, buf, hoverBar, thumb, tip, dragging, ratio, width }
   let lastTargetVideo = null; // sticky target so pills/scrubbers don't vanish mid-scroll
+  let lastUrl = location.href;
   let rafId = 0;
   let tickId = 0;
   let dirty = true;
@@ -51,6 +52,8 @@
     ensureRoot();
     bindListeners();
     scheduleSync();
+    // Direct-link safety net: IG hydrates late; re-sync several times.
+    for (const d of [300, 900, 1800, 3200]) setTimeout(() => { dirty = true; scheduleSync(); }, d);
   }
 
   function ensureRoot() {
@@ -76,6 +79,8 @@
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) markDirty();
     });
+    window.addEventListener("pageshow", () => { dirty = true; scheduleSync(); });
+    window.addEventListener("load", () => { dirty = true; scheduleSync(); for (const d of [300, 900, 1800]) setTimeout(() => { dirty = true; scheduleSync(); }, d); });
 
     const mo = new MutationObserver((mutations) => {
       if (document.hidden) return;
@@ -96,6 +101,23 @@
         scheduleSync();
       }
     }, 800);
+
+    // SPA route change detection (Instagram is a SPA): reset sticky target and force re-sync.
+    setInterval(() => {
+      if (location.href !== lastUrl) {
+        lastUrl = location.href;
+        lastTargetVideo = null;
+        // drop pills/scrubbers bound to the previous route's media elements
+        for (const [, entry] of activePills) try { entry.el.remove(); } catch {}
+        activePills.clear();
+        for (const [, sc] of activeScrubbers) try { sc.el.remove(); } catch {}
+        activeScrubbers.clear();
+        stopScrubberTick();
+        dirty = true;
+        scheduleSync();
+        for (const d of [250, 800, 1600]) setTimeout(() => { dirty = true; scheduleSync(); }, d);
+      }
+    }, 400);
   }
 
   function scheduleSync() {
@@ -135,7 +157,7 @@
         if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") {
           return true;
         }
-        if (parseFloat(cs.opacity || "1") < 0.15) return true;
+        if (parseFloat(cs.opacity || "1") < 0.08) return true;
         if (steps === 0 && cs.filter && cs.filter.includes("blur")) return true;
         cur = cur.parentElement;
         steps++;
@@ -151,7 +173,7 @@
   function getClippedRect(el) {
     try {
       const raw = el.getBoundingClientRect();
-      if (!raw || raw.width < 180 || raw.height < 160) return null;
+      if (!raw || raw.width < 140 || raw.height < 120) return null;
 
       let left = Math.max(0, raw.left);
       let top = Math.max(0, raw.top);
@@ -189,13 +211,13 @@
 
       const width = right - left;
       const height = bottom - top;
-      if (width < 160 || height < 140) return null;
+      if (width < 120 || height < 100) return null;
 
       const visArea = width * height;
       const rawArea = raw.width * raw.height;
       // Require at least 15% of the video/photo to actually be visible on screen
       // (lowered so pills/scrubbers survive mid-scroll transitions instead of vanishing).
-      if (visArea / rawArea < 0.15) return null;
+      if (visArea / rawArea < 0.10) return null;
 
       return { left, top, right, bottom, width, height, rawTop: raw.top, rawRight: raw.right, visArea };
     } catch {
@@ -296,6 +318,36 @@
       rawCandidates.push(...clippedCandidates);
     }
 
+    // Relaxed fallback for direct link loads / late layout: accept any non-hidden video
+    // with a usable box even if strict clipping rejected it. Keeps the button from
+    // disappearing on fresh navigation to an Instagram URL.
+    if (!clippedCandidates.length) {
+      for (const v of scopeRoot.querySelectorAll("video")) {
+        if (v.closest("#gq-search-wrap, #gq-search-overlay")) continue;
+        if (isElementHiddenOrBlurred(v)) continue;
+        let raw = null;
+        try { raw = v.getBoundingClientRect(); } catch { raw = null; }
+        if (!raw || raw.width < 100 || raw.height < 100) continue;
+        const left = Math.max(0, raw.left);
+        const top = Math.max(0, raw.top);
+        const right = Math.min(window.innerWidth, raw.right);
+        const bottom = Math.min(window.innerHeight, raw.bottom);
+        const width = Math.max(100, (right - left) || raw.width);
+        const height = Math.max(100, (bottom - top) || raw.height);
+        const rect = { left, top, right: left + width, bottom: top + height, width, height, rawTop: raw.top, rawRight: raw.right, visArea: width * height };
+        const playBonus = !v.paused && v.readyState >= 2 ? 250000 : 0;
+        const entry = {
+          el: v,
+          type: "video",
+          rect,
+          score: centerScore(rect) + playBonus,
+          container: v.closest("article") || topDialog || null,
+        };
+        clippedCandidates.push(entry);
+        rawCandidates.push(entry);
+      }
+    }
+
     // In single-focus views (/reels/, /reel/, /stories/, or modal dialog):
     // STRICTLY ONE pill for the active centered video (or image if photo modal/story)
     if (singleFocusMode) {
@@ -308,7 +360,7 @@
         if (img.closest("#gq-search-wrap, #gq-search-overlay")) return false;
         const s = (img.src || "").toLowerCase();
         if (!s || s.includes("s150x150") || s.includes("emoji") || s.includes("sprite")) return false;
-        if (img.naturalWidth < 300 || isElementHiddenOrBlurred(img)) return false;
+        if (img.naturalWidth < 200 || isElementHiddenOrBlurred(img)) return false;
         return Boolean(getClippedRect(img));
       });
       if (imgs.length) {
@@ -343,7 +395,7 @@
       const imgs = [...art.querySelectorAll("img")].filter((img) => {
         const s = (img.src || "").toLowerCase();
         if (!s || s.includes("s150x150") || s.includes("emoji") || s.includes("sprite")) return false;
-        if (img.naturalWidth < 260 || isElementHiddenOrBlurred(img)) return false;
+        if (img.naturalWidth < 200 || isElementHiddenOrBlurred(img)) return false;
         return Boolean(getClippedRect(img));
       });
       if (!imgs.length) continue;
