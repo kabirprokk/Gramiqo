@@ -74,8 +74,37 @@
       scheduleSync();
     };
 
-    window.addEventListener("scroll", markDirty, { passive: true, capture: true });
-    window.addEventListener("resize", markDirty, { passive: true });
+    const updatePositions = () => {
+      try {
+        const isStory = /\/stories\//.test(location.pathname);
+        for (const [mediaEl, entry] of activePills) {
+          if (!mediaEl.isConnected || !entry.el.isConnected) continue;
+          const rect = getClippedRect(mediaEl);
+          if (!rect) continue;
+          const padTop = isStory ? 62 : 12;
+          const padRight = 12;
+          const top = Math.max(12, Math.min(window.innerHeight - 52, rect.top + padTop));
+          const pillW = entry.el.offsetWidth || (entry.type === "video" && settings.showMp3 ? 132 : 76);
+          const left = Math.max(rect.left + 10, rect.right - padRight - pillW);
+          entry.el.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+        }
+        for (const [mediaEl, sc] of activeScrubbers) {
+          if (!mediaEl.isConnected || !sc.el.isConnected) continue;
+          const rect = getClippedRect(mediaEl);
+          if (!rect || rect.width < 200) continue;
+          const padLeft = 14;
+          const padRight = 50;
+          const barW = Math.max(110, rect.width - padLeft - padRight);
+          const barLeft = rect.left + padLeft;
+          const barTop = Math.min(window.innerHeight - 24, rect.bottom - 22);
+          sc.el.style.width = `${Math.round(barW)}px`;
+          sc.el.style.transform = `translate3d(${Math.round(barLeft)}px, ${Math.round(barTop)}px, 0)`;
+        }
+      } catch {}
+    };
+
+    window.addEventListener("scroll", () => { markDirty(); updatePositions(); }, { passive: true, capture: true });
+    window.addEventListener("resize", () => { markDirty(); updatePositions(); }, { passive: true });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) markDirty();
     });
