@@ -105,7 +105,7 @@ fun HomeScreen(nav: NavController) {
             }
 
             Spacer(Modifier.height(12.dp))
-            Text("v3.4.1 · MIT", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, color = Ink3)
+            Text("v3.4.3 · MIT", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, color = Ink3)
         }
     }
 }

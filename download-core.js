@@ -1,4 +1,4 @@
-/* Gramiqo v3.4.1 — download-core.js
+/* Gramiqo v3.4.3 — download-core.js
    True Original-Quality (1080p+) MP4 + 320kbps MP3 Engine.
    Two resolution paths:
      1. Local Gramiqo Helper (127.0.0.1:8765) when running — yt-dlp + EJS/Node

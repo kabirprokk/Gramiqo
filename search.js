@@ -1,4 +1,4 @@
-/* Gramiqo v3.4.1 — search.js
+/* Gramiqo v3.4.3 — search.js
    Real Instagram Keyword Video Search (zero legacy /api/v1/ guessing, zero stuck skeletons!).
    How it works:
      1. Captures Instagram's OWN live Keyword Explore GraphQL query (`doc_id` + `variables`

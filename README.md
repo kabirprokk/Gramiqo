@@ -1,4 +1,4 @@
-# Gramiqo v3.4.1
+# Gramiqo v3.4.3
 
 A Manifest V3 browser extension for desktop `instagram.com` and `youtube.com`.
 
@@ -100,7 +100,7 @@ no `shell=True`, job IDs are random tokens, and temp files are deleted automatic
 ## Project layout
 
 ```
-manifest.json          MV3 manifest (v3.4.1, min Chrome 111)
+manifest.json          MV3 manifest (v3.4.3, min Chrome 111)
 background.js          Helper bridge, webRequest capture, verified downloads, byte relay
 download-core.js       Helper-first resolver + in-browser 1080p DASH mux + 320k MP3
 content.js / .css      Viewport-tracked MP4 | MP3 pill + draggable Reel time bar

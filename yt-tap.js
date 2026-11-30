@@ -1,4 +1,4 @@
-/* Gramiqo v3.4.1 — yt-tap.js (MAIN world on *://*.youtube.com/*, document_start)
+/* Gramiqo v3.4.3 — yt-tap.js (MAIN world on *://*.youtube.com/*, document_start)
    1. True Byte-Stream MSE SourceBuffer Reassembler (MP4 H.264/AV1/AAC + WebM VP9/Opus):
       Handles YouTube SABR/UMP split appendBuffer() calls (partial moof/mdat and
       split WebM Clusters) with zero dropped segments and exact 1080p/1440p/4K metadata!

@@ -1,4 +1,4 @@
-// Gramiqo v3.4.1 — background.js
+// Gramiqo v3.4.3 — background.js
 // MV3 service worker:
 //  - Local Gramiqo Helper bridge (127.0.0.1:8765): yt-dlp + EJS/Node signature
 //    solving, curl_cffi TLS impersonation, lossless ffmpeg DASH mux, 320k MP3,
@@ -149,7 +149,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return false;
 
   if (msg.type === "GRAMI_PING") {
-    sendResponse({ ok: true, ver: chrome.runtime.getManifest?.()?.version || "3.4.1" });
+    sendResponse({ ok: true, ver: chrome.runtime.getManifest?.()?.version || "3.4.3" });
     return false;
   }
 

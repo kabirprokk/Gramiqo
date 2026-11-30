@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gramiqo",
-  "version": "3.4.1",
+  "version": "3.4.3",
   "minimum_chrome_version": "111",
   "description": "1080p MP4 & 320k MP3 for Instagram & YouTube. Clip trimmer, Reel time bar, search, ad blocker.",
   "icons": {
