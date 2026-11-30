@@ -74,37 +74,56 @@
       scheduleSync();
     };
 
-    const updatePositions = () => {
+    let posRaf = 0;
+    let scrollSyncTimer = 0;
+
+    // Cheap reposition: follow the media element's real viewport box every frame.
+    // NEVER re-run target detection on scroll — that made pills jump between
+    // preloaded reels and made scrolling worse.
+    const positionOverlays = () => {
       try {
-        const isStory = /\/stories\//.test(location.pathname);
         for (const [mediaEl, entry] of activePills) {
           if (!mediaEl.isConnected || !entry.el.isConnected) continue;
-          const rect = getClippedRect(mediaEl);
-          if (!rect) continue;
-          const padTop = isStory ? 62 : 12;
-          const padRight = 12;
-          const top = Math.max(12, Math.min(window.innerHeight - 52, rect.top + padTop));
-          const pillW = entry.el.offsetWidth || (entry.type === "video" && settings.showMp3 ? 132 : 76);
-          const left = Math.max(rect.left + 10, rect.right - padRight - pillW);
+          const rect = mediaEl.getBoundingClientRect();
+          if (!rect.width || !rect.height) continue;
+          const pillW = entry.el.offsetWidth || 120;
+          const top = rect.top + (entry.topOffset ?? 12);
+          const left = Math.max(rect.left + 10, rect.right - (entry.rightOffset ?? 12) - pillW);
           entry.el.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
         }
         for (const [mediaEl, sc] of activeScrubbers) {
           if (!mediaEl.isConnected || !sc.el.isConnected) continue;
-          const rect = getClippedRect(mediaEl);
-          if (!rect || rect.width < 200) continue;
-          const padLeft = 14;
-          const padRight = 50;
-          const barW = Math.max(110, rect.width - padLeft - padRight);
-          const barLeft = rect.left + padLeft;
-          const barTop = Math.min(window.innerHeight - 24, rect.bottom - 22);
+          const rect = mediaEl.getBoundingClientRect();
+          if (!rect.width || !rect.height) continue;
+          const barW = Math.max(110, rect.width - 64);
           sc.el.style.width = `${Math.round(barW)}px`;
-          sc.el.style.transform = `translate3d(${Math.round(barLeft)}px, ${Math.round(barTop)}px, 0)`;
+          sc.el.style.transform = `translate3d(${Math.round(rect.left + 14)}px, ${Math.round(rect.bottom - 22)}px, 0)`;
         }
       } catch {}
     };
 
-    window.addEventListener("scroll", () => { markDirty(); updatePositions(); }, { passive: true, capture: true });
-    window.addEventListener("resize", () => { markDirty(); updatePositions(); }, { passive: true });
+    const schedulePosition = () => {
+      if (posRaf) return;
+      posRaf = requestAnimationFrame(() => {
+        posRaf = 0;
+        positionOverlays();
+      });
+    };
+
+    window.addEventListener(
+      "scroll",
+      () => {
+        schedulePosition();
+        // Re-pick the active reel only after scrolling settles.
+        clearTimeout(scrollSyncTimer);
+        scrollSyncTimer = setTimeout(() => {
+          dirty = true;
+          scheduleSync();
+        }, 160);
+      },
+      { passive: true, capture: true }
+    );
+    window.addEventListener("resize", () => { markDirty(); schedulePosition(); }, { passive: true });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) markDirty();
     });
@@ -125,9 +144,12 @@
     mo.observe(document.documentElement, { childList: true, subtree: true });
 
     setInterval(() => {
-      if (!document.hidden && (settings.downloadBtn || settings.videoScrubber)) {
+      if (document.hidden) return;
+      if (!activePills.size && !activeScrubbers.size) {
         dirty = true;
         scheduleSync();
+      } else {
+        schedulePosition();
       }
     }, 800);
 
@@ -808,19 +830,25 @@
       if (settings.downloadBtn) {
         const padTop = isStory ? 62 : 12;
         const padRight = 12;
-        const top = Math.max(12, Math.min(window.innerHeight - 52, rect.top + padTop));
 
         alivePills.add(el);
         let entry = activePills.get(el);
         if (!entry || !entry.el.isConnected || entry.type !== type) {
           if (entry) try { entry.el.remove(); } catch {}
           const pill = createPill(el, type);
-          entry = { el: pill, type, busy: false };
+          entry = { el: pill, type, busy: false, topOffset: padTop, rightOffset: padRight };
           activePills.set(el, entry);
+        } else {
+          entry.topOffset = padTop;
+          entry.rightOffset = padRight;
         }
 
+        // Follow the reel's real box, not the clipped detection rect, so the
+        // pill stays glued to the same reel during scroll.
+        const raw = el.getBoundingClientRect();
         const pillW = entry.el.offsetWidth || (type === "video" && settings.showMp3 ? 132 : 76);
-        const left = Math.max(rect.left + 10, rect.right - padRight - pillW);
+        const top = (raw.top || rect.top) + padTop;
+        const left = Math.max((raw.left ?? rect.left) + 10, (raw.right ?? rect.right) - padRight - pillW);
 
         entry.el.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
         entry.el.classList.add("is-visible");
@@ -837,12 +865,13 @@
             activeScrubbers.set(el, sc);
           }
 
-          // Leave clean right clearance (50px) so Instagram's bottom-right mute circle stays untouched
-          const padLeft = 14;
-          const padRight = 50;
-          const barW = Math.max(110, rect.width - padLeft - padRight);
-          const barLeft = rect.left + padLeft;
-          const barTop = Math.min(window.innerHeight - 24, rect.bottom - 22);
+          // Follow the reel's real box; no viewport clamp so it never drifts
+          // away from the video while scrolling. 50px right clearance keeps
+          // Instagram's bottom-right mute circle untouched.
+          const raw = el.getBoundingClientRect();
+          const barW = Math.max(110, (raw.width || rect.width) - 64);
+          const barLeft = (raw.left ?? rect.left) + 14;
+          const barTop = (raw.bottom ?? rect.bottom) - 22;
 
           sc.el.style.width = `${Math.round(barW)}px`;
           sc.el.style.transform = `translate3d(${Math.round(barLeft)}px, ${Math.round(barTop)}px, 0)`;
